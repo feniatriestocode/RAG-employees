@@ -108,7 +108,7 @@ Answer format (matches the expected output in the brief): **decision** first ("d
 
 | Decision | Options | Current recommendation |
 |---|---|---|
-| LLM provider | OpenAI / Azure OpenAI, Anthropic (Claude), local (Ollama) | Provider-agnostic client; default to whichever API key is available. |
-| Embeddings | Provider API vs local (e.g. `bge`/`e5` via sentence-transformers) | Local model for the PoC (no key, reproducible), switchable via config. |
-| UI | Streamlit, Chainlit, React | Chainlit or Streamlit for the PoC (fast, chat-native); React noted as the production path. |
-| Cloud | Azure, AWS, agnostic | Keep agnostic; Azure mapping shown as the likely enterprise target. |
+| LLM provider | OpenAI / Azure OpenAI, Anthropic (Claude), Gemini, Groq, local (Ollama) | **Decided:** Google Gemini, AI Studio free tier (no-cost constraint), behind a provider-agnostic client; Groq/Ollama as free fallbacks. |
+| Embeddings | Provider API vs local (e.g. `bge`/`e5` via sentence-transformers) | **Decided:** local model, switchable via config. |
+| UI | Streamlit, Chainlit, React | **Decided:** Streamlit; React noted as the production path. |
+| Cloud | Azure, AWS, agnostic | **Decided:** cloud-agnostic; Azure/AWS mapping kept for reference. |
