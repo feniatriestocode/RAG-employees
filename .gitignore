@@ -21,3 +21,7 @@ htmlcov/
 .vscode/
 .idea/
 .DS_Store
+
+# Data: source documents are provided separately, never committed
+data/raw/*
+!data/raw/.gitkeep

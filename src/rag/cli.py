@@ -1,0 +1,111 @@
+"""Command-line interface: `rag --help`."""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from rag.config import get_settings
+from rag.ingestion.metadata import MetadataOverrides
+from rag.ingestion.pipeline import IngestStatus
+from rag.logging_config import configure_logging
+from rag.retrieval.versioning import TemporalScope, resolve_versions
+from rag.services import build_services
+
+app = typer.Typer(help="Policy assistant: ingestion and retrieval tools.", no_args_is_help=True)
+
+
+@app.callback()
+def _main(verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False) -> None:
+    s = get_settings()
+    configure_logging("DEBUG" if verbose else s.log_level, s.log_json)
+
+
+@app.command("init-db")
+def init_db() -> None:
+    """Create the database schema (idempotent)."""
+    services = build_services()
+    try:
+        _ = services.pool
+        typer.echo("schema ready")
+    finally:
+        services.close()
+
+
+@app.command()
+def ingest(
+    path: Annotated[Path, typer.Argument(exists=True, help="A PDF file or a folder of PDFs")],
+    year: Annotated[int | None, typer.Option(help="Override the policy year")] = None,
+    version: Annotated[str | None, typer.Option(help="Override the version label")] = None,
+    family: Annotated[str | None, typer.Option(help="Override the policy family name")] = None,
+    effective_from: Annotated[
+        str | None, typer.Option(help="Override the effective date (YYYY-MM-DD)")
+    ] = None,
+) -> None:
+    """Ingest one PDF or every PDF under a folder."""
+    services = build_services()
+    try:
+        if path.is_dir():
+            if any(v is not None for v in (year, version, family, effective_from)):
+                raise typer.BadParameter("metadata overrides apply to a single file only")
+            results = services.ingestion.ingest_directory(path)
+        else:
+            overrides = MetadataOverrides(
+                family_name=family,
+                year=year,
+                version_label=version,
+                effective_from=date.fromisoformat(effective_from) if effective_from else None,
+            )
+            results = [services.ingestion.ingest_file(path, overrides)]
+        for r in results:
+            detail = r.error or f"{r.version_id} ({r.chunks} chunks, {r.seconds:.1f}s)"
+            typer.echo(f"{r.status.value:<18} {Path(r.source).name}: {detail}")
+        if any(r.status is IngestStatus.FAILED for r in results):
+            raise typer.Exit(code=1)
+    finally:
+        services.close()
+
+
+@app.command()
+def versions() -> None:
+    """List indexed policy versions and their validity windows."""
+    services = build_services()
+    try:
+        for v in services.repository.list_versions():
+            until = v.effective_to.isoformat() if v.effective_to else "now"
+            typer.echo(f"{v.version_id:<45} {v.effective_from} -> {until:<10} {v.title}")
+    finally:
+        services.close()
+
+
+@app.command()
+def search(
+    query: Annotated[str, typer.Argument(help="The question to search for")],
+    year: Annotated[int | None, typer.Option(help="Policy year (default: current)")] = None,
+    top_k: Annotated[int, typer.Option("--top-k", "-k")] = 5,
+) -> None:
+    """Resolve the policy version, then run hybrid retrieval (no LLM involved)."""
+    services = build_services()
+    try:
+        scope = TemporalScope.for_year(year) if year else TemporalScope.current()
+        resolutions = resolve_versions(
+            services.repository.list_versions(), scope, today=date.today()
+        )
+        for res in resolutions:
+            typer.echo(f"[{res.family_id}] {res.note}")
+        ids = [r.version.version_id for r in resolutions if r.version]
+        for i, hit in enumerate(services.retriever.search(query, ids, top_k), start=1):
+            typer.echo(
+                f"\n#{i} score={hit.score:.3f} (vector rank {hit.vector_rank}, "
+                f"keyword rank {hit.keyword_rank})  {hit.citation}"
+            )
+            typer.echo(f"   {hit.chunk.text[:400]}...")
+    finally:
+        services.close()
+
+
+if __name__ == "__main__":
+    app()

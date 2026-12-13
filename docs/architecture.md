@@ -1,6 +1,6 @@
 # Architecture & design choices
 
-Status: **v0.1 draft** (Task 1). Diagrams: [`diagrams/`](diagrams/README.md).
+Status: **v0.1 draft** (Task 1). Diagrams: [`diagrams/`](diagrams/README.md). Implementation decisions: [`decisions.md`](decisions.md).
 
 The assistant answers employee questions about internal policies (ApexNova
 Commerce Group: refunds, theft handling, identity verification, customer

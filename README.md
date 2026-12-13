@@ -41,6 +41,7 @@ Example of the target answer shape:
 | **Production architecture** | [docs/diagrams/01-production-architecture.md](docs/diagrams/01-production-architecture.md) · [draw.io](docs/diagrams/production-architecture.drawio) |
 | **High-level flow** (ingestion, query path, LangGraph agent, example sequence) | [docs/diagrams/02-high-level-flow.md](docs/diagrams/02-high-level-flow.md) |
 | **Design choices, data model, assumptions** | [docs/architecture.md](docs/architecture.md) |
+| **Implementation decision log** (what was chosen, why, alternatives) | [docs/decisions.md](docs/decisions.md) |
 
 ![Production architecture](docs/diagrams/rendered/production-architecture.png)
 
@@ -59,10 +60,10 @@ Example of the target answer shape:
 | Language | Python 3.11+ |
 | API | FastAPI, Pydantic |
 | Agent orchestration | LangGraph (Postgres checkpointer for per-session memory) |
-| Vector + keyword store | PostgreSQL 16 + pgvector (HNSW), Postgres full-text search |
-| PDF processing | Layout-aware parser with page and heading extraction (OCR fallback planned) |
+| Vector + keyword store | PostgreSQL 17 + pgvector 0.8 (HNSW, filtered iterative scan), Postgres full-text search |
+| PDF processing | PyMuPDF, layout-aware (headings from font size/weight, page numbers kept); OCR fallback planned |
 | LLM | Google Gemini (AI Studio free tier) behind a provider-agnostic LangChain client; switchable via `.env` |
-| Embeddings | Local sentence-transformers model (no API key, reproducible) |
+| Embeddings / reranking | Local ONNX models via fastembed: `BAAI/bge-base-en-v1.5` embeddings, `ms-marco-MiniLM-L-12-v2` cross-encoder (no API key, CPU) |
 | Deployment | Cloud-agnostic (Kubernetes + managed services); Docker Compose locally |
 | UI | Streamlit |
 
@@ -77,14 +78,16 @@ RAG-employees/
 │   ├── retrieval/     # hybrid search, reranking, version resolution
 │   ├── generation/    # LangGraph agent, prompts, answer verification
 │   ├── api/           # FastAPI app and routes
-│   ├── config.py      # settings (models, chunk size, top-k)
-│   └── pipeline.py    # query flow entry point
+│   ├── config.py      # settings (env vars / .env)
+│   ├── models.py      # domain dataclasses
+│   ├── services.py    # composition root (wiring)
+│   └── cli.py         # `rag` command line
 ├── ui/                # chat UI (+ document upload)
 ├── data/
 │   ├── raw/           # source policy PDFs (not committed)
 │   └── eval/          # evaluation questions and expected answers
 ├── evaluation/        # offline evaluation harness
-├── tests/
+├── tests/             # unit/ (no services needed) and integration/ (Postgres + PDFs)
 ├── docs/
 │   ├── architecture.md
 │   └── diagrams/      # Mermaid, draw.io, rendered PNG/SVG
@@ -93,24 +96,55 @@ RAG-employees/
 └── .env.example
 ```
 
-## Getting started _(planned)_
+## Getting started
 
-Prerequisites: Docker with Compose, Python 3.11+, and a free Gemini API key from [Google AI Studio](https://aistudio.google.com) (`GOOGLE_API_KEY` in `.env`).
+Ingestion and retrieval work today. The agent, API and UI come next.
+
+Prerequisites: Docker with Compose, Python 3.11+ and [uv](https://docs.astral.sh/uv/). The agent will also need a free Gemini API key from [Google AI Studio](https://aistudio.google.com) (`GOOGLE_API_KEY` in `.env`).
 
 ```bash
-cp .env.example .env          # then fill in your keys
+cp .env.example .env
 ```
 
 ```bash
-docker compose up -d          # Postgres/pgvector, API, worker, UI
+uv venv -p 3.11 .venv && uv pip install -e ".[dev]"
 ```
 
 ```bash
-# ingest the policy PDFs placed in data/raw/
-python -m rag.ingestion data/raw/
+docker compose up -d db
 ```
 
-The API will be available at `http://localhost:8000` (OpenAPI docs at `/docs`), and the UI at the address printed by Compose.
+Put the policy PDFs in `data/raw/PDF/`, then:
+
+```bash
+.venv/bin/rag ingest data/raw/PDF
+```
+
+```bash
+.venv/bin/rag versions
+```
+
+```bash
+.venv/bin/rag search "refund without a receipt after 10 days" --year 2020
+```
+
+`ingest` is idempotent: identical files are skipped by SHA-256. The first run downloads the local models (about 0.3 GB) into `~/.cache/rag-employees/models`. `search` shows how a year is resolved to a policy version (for example, 2023 has no edition, so the 2022 version applies) and the ranked evidence with citations. No LLM is involved.
+
+### Tests and code quality
+
+```bash
+.venv/bin/pytest
+```
+
+```bash
+.venv/bin/pytest -m integration
+```
+
+```bash
+.venv/bin/ruff check src tests && .venv/bin/mypy src
+```
+
+Unit tests need no services. Integration tests need `docker compose up -d db` and the PDFs.
 
 ### API _(planned)_
 
@@ -128,7 +162,12 @@ Response: the answer, its citations (document, version, section, page), the poli
 ## Roadmap
 
 - [x] **Task 1:** Architecture diagrams (production + high-level flow) and design notes
-- [ ] **Task 2:** Agentic Policy Query API (LangGraph, tools, session memory, citations, verification)
+- [ ] **Task 2:** Agentic Policy Query API
+  - [x] Foundations: settings, logging, Postgres + pgvector, schema
+  - [x] PDF ingestion: layout-aware parsing, version metadata, section-aware chunks, local embeddings
+  - [x] Retrieval: deterministic version resolution, hybrid search (vector + full-text), reranking
+  - [ ] Agent tools and LangGraph graph (grading, structured answers, citation verification)
+  - [ ] Session memory, FastAPI endpoints, audit log
 - [ ] **Task 3:** Chat UI with error/retry states, plus the document upload and ingestion page
 - [ ] Evaluation harness and test suite
 

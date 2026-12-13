@@ -1,0 +1,55 @@
+-- Policy store schema. Idempotent: safe to run on every start-up.
+-- {embedding_dim} is substituted from settings (must match the embedding model).
+
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE IF NOT EXISTS policy_family (
+    family_id     TEXT PRIMARY KEY,
+    name          TEXT NOT NULL,
+    organization  TEXT,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- One row per edition/version of a policy document.
+-- [effective_from, effective_to) is the validity window; effective_to IS NULL = in effect now.
+CREATE TABLE IF NOT EXISTS document_version (
+    version_id       TEXT PRIMARY KEY,
+    family_id        TEXT NOT NULL REFERENCES policy_family (family_id),
+    title            TEXT NOT NULL,
+    version_label    TEXT NOT NULL,
+    year             INT  NOT NULL,
+    effective_from   DATE NOT NULL,
+    effective_to     DATE,
+    status           TEXT NOT NULL CHECK (status IN ('pending', 'indexed', 'failed')),
+    source_uri       TEXT NOT NULL,
+    sha256           TEXT NOT NULL UNIQUE,
+    page_count       INT  NOT NULL,
+    parser_version   TEXT NOT NULL,
+    embedding_model  TEXT NOT NULL,
+    error            TEXT,
+    ingested_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT valid_window CHECK (effective_to IS NULL OR effective_to > effective_from),
+    UNIQUE (family_id, version_label)
+);
+CREATE INDEX IF NOT EXISTS ix_version_family_effective
+    ON document_version (family_id, effective_from);
+
+CREATE TABLE IF NOT EXISTS chunk (
+    chunk_id        TEXT PRIMARY KEY,
+    version_id      TEXT NOT NULL REFERENCES document_version (version_id) ON DELETE CASCADE,
+    section_number  INT,
+    section_title   TEXT NOT NULL,
+    ordinal         INT  NOT NULL,
+    page_start      INT  NOT NULL,
+    page_end        INT  NOT NULL,
+    text            TEXT NOT NULL,
+    embedding       vector({embedding_dim}) NOT NULL,
+    tsv             tsvector GENERATED ALWAYS AS (
+                        setweight(to_tsvector('english', section_title), 'A') ||
+                        setweight(to_tsvector('english', text), 'B')
+                    ) STORED
+);
+CREATE INDEX IF NOT EXISTS ix_chunk_version ON chunk (version_id, section_number, ordinal);
+CREATE INDEX IF NOT EXISTS ix_chunk_tsv ON chunk USING GIN (tsv);
+CREATE INDEX IF NOT EXISTS ix_chunk_embedding_hnsw
+    ON chunk USING hnsw (embedding vector_cosine_ops);
