@@ -62,7 +62,7 @@ Example of the target answer shape:
 | Agent orchestration | LangGraph (Postgres checkpointer for per-session memory) |
 | Vector + keyword store | PostgreSQL 17 + pgvector 0.8 (HNSW, filtered iterative scan), Postgres full-text search |
 | PDF processing | PyMuPDF, layout-aware (headings from font size/weight, page numbers kept); OCR fallback planned |
-| LLM | Google Gemini (AI Studio free tier) behind a provider-agnostic LangChain client; switchable via `.env` |
+| LLM | Google Gemini (AI Studio free tier): `gemini-3.5-flash-lite` with fallback models and a cool-down circuit breaker; switchable via `.env` |
 | Embeddings / reranking | Local ONNX models via fastembed: `BAAI/bge-base-en-v1.5` embeddings, `ms-marco-MiniLM-L-12-v2` cross-encoder (no API key, CPU) |
 | Deployment | Cloud-agnostic (Kubernetes + managed services); Docker Compose locally |
 | UI | Streamlit |
@@ -98,7 +98,7 @@ RAG-employees/
 
 ## Getting started
 
-Ingestion and retrieval work today. The agent, API and UI come next.
+Ingestion, retrieval and the agent (with session memory) work today from the command line. The REST API and the UI come next.
 
 Prerequisites: Docker with Compose, Python 3.11+ and [uv](https://docs.astral.sh/uv/). The agent will also need a free Gemini API key from [Google AI Studio](https://aistudio.google.com) (`GOOGLE_API_KEY` in `.env`).
 
@@ -127,6 +127,18 @@ Put the policy PDFs in `data/raw/PDF/`, then:
 ```bash
 .venv/bin/rag search "refund without a receipt after 10 days" --year 2020
 ```
+
+Ask the agent (needs `GOOGLE_API_KEY` in `.env`):
+
+```bash
+.venv/bin/rag ask "A customer wants a refund 10 days after purchase, without a receipt but with a bank transaction on their phone. Based on the 2020 policy, what should I do?" --session demo
+```
+
+```bash
+.venv/bin/rag ask "And what would the current policy say?" --session demo
+```
+
+The second question is a follow-up: the agent recalls the situation from session memory and answers from the 2024 version. Use `rag chat` for an interactive conversation and `--json` to see the full structured response (citations, versions used, verification result).
 
 `ingest` is idempotent: identical files are skipped by SHA-256. The first run downloads the local models (about 0.3 GB) into `~/.cache/rag-employees/models`. `search` shows how a year is resolved to a policy version (for example, 2023 has no edition, so the 2022 version applies) and the ranked evidence with citations. No LLM is involved.
 
@@ -166,8 +178,9 @@ Response: the answer, its citations (document, version, section, page), the poli
   - [x] Foundations: settings, logging, Postgres + pgvector, schema
   - [x] PDF ingestion: layout-aware parsing, version metadata, section-aware chunks, local embeddings
   - [x] Retrieval: deterministic version resolution, hybrid search (vector + full-text), reranking
-  - [ ] Agent tools and LangGraph graph (grading, structured answers, citation verification)
-  - [ ] Session memory, FastAPI endpoints, audit log
+  - [x] Agent tools and LangGraph graph (evidence grading, structured answers, citation verification)
+  - [x] Session memory (LangGraph Postgres checkpointer, per `session_id`)
+  - [ ] FastAPI endpoints, audit log
 - [ ] **Task 3:** Chat UI with error/retry states, plus the document upload and ingestion page
 - [ ] Evaluation harness and test suite
 

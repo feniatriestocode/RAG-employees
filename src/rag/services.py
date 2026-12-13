@@ -6,13 +6,20 @@ ad hoc, so wiring (and model loading) happens in one place.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
+from typing import Any
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from psycopg_pool import ConnectionPool
 
+from rag.agent.graph import build_graph
+from rag.agent.memory import create_checkpointer
+from rag.agent.nodes import AgentNodes
+from rag.agent.service import PolicyAgent
 from rag.config import Settings, get_settings
 from rag.embeddings.encoder import Embedder, FastEmbedEmbedder
+from rag.generation.llm import LLM, GeminiLLM
 from rag.ingestion.pipeline import IngestionService
 from rag.retrieval.reranker import FastEmbedReranker, Reranker
 from rag.retrieval.retriever import HybridRetriever
@@ -23,6 +30,7 @@ from rag.vectorstore.repository import PolicyRepository
 @dataclass
 class Services:
     settings: Settings
+    _extra_pools: list[ConnectionPool] = field(default_factory=list)
 
     @cached_property
     def pool(self) -> ConnectionPool:
@@ -56,7 +64,25 @@ class Services:
     def ingestion(self) -> IngestionService:
         return IngestionService(self.repository, self.embedder, self.settings)
 
+    @cached_property
+    def llm(self) -> LLM:
+        return GeminiLLM(self.settings)
+
+    @cached_property
+    def checkpointer(self) -> BaseCheckpointSaver[Any]:
+        saver, pool = create_checkpointer(self.settings)
+        if pool is not None:
+            self._extra_pools.append(pool)
+        return saver
+
+    @cached_property
+    def agent(self) -> PolicyAgent:
+        nodes = AgentNodes(self.llm, self.retriever, self.repository, self.settings)
+        return PolicyAgent(build_graph(nodes, self.settings, self.checkpointer))
+
     def close(self) -> None:
+        for pool in self._extra_pools:
+            pool.close()
         if "pool" in self.__dict__:
             self.pool.close()
 

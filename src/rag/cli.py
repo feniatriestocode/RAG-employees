@@ -9,6 +9,7 @@ from typing import Annotated
 import typer
 
 from rag.config import get_settings
+from rag.generation.llm import LLMUnavailableError
 from rag.ingestion.metadata import MetadataOverrides
 from rag.ingestion.pipeline import IngestStatus
 from rag.logging_config import configure_logging
@@ -103,6 +104,54 @@ def search(
                 f"keyword rank {hit.keyword_rank})  {hit.citation}"
             )
             typer.echo(f"   {hit.chunk.text[:400]}...")
+    finally:
+        services.close()
+
+
+@app.command()
+def ask(
+    question: Annotated[str, typer.Argument(help="The employee's question")],
+    session: Annotated[str | None, typer.Option(help="Session id (keeps context)")] = None,
+    show_json: Annotated[bool, typer.Option("--json", help="Print the full response")] = False,
+) -> None:
+    """Ask the policy agent one question."""
+    services = build_services()
+    try:
+        try:
+            response = services.agent.ask(question, session)
+        except LLMUnavailableError as exc:
+            typer.echo(f"The language model is unavailable right now, try again shortly ({exc}).")
+            raise typer.Exit(code=2) from exc
+        if show_json:
+            typer.echo(response.model_dump_json(indent=2))
+        else:
+            typer.echo(f"\n{response.answer}\n")
+            typer.echo(
+                f"[status={response.status.value} "
+                f"verification={response.verification.status.value} "
+                f"session={response.session_id}]"
+            )
+    finally:
+        services.close()
+
+
+@app.command()
+def chat(session: Annotated[str | None, typer.Option(help="Resume a session")] = None) -> None:
+    """Interactive multi-turn chat with session memory (Ctrl-D to quit)."""
+    import uuid
+
+    services = build_services()
+    session_id = session or uuid.uuid4().hex
+    typer.echo(f"session {session_id}. Ask a policy question (Ctrl-D to quit).")
+    try:
+        while True:
+            try:
+                question = input("\n> ").strip()
+            except EOFError:
+                break
+            if question:
+                response = services.agent.ask(question, session_id)
+                typer.echo(f"\n{response.answer}")
     finally:
         services.close()
 

@@ -49,9 +49,30 @@ class Settings(BaseSettings):
     reranker_model: str = "Xenova/ms-marco-MiniLM-L-12-v2"
     hnsw_ef_search: int = 100
 
-    # --- LLM (used by the agent, Task 2 step 4+) ---
+    # --- LLM (Gemini via AI Studio) ---
     google_api_key: SecretStr | None = None
-    llm_model: str = "gemini-2.5-flash"
+    llm_model: str = "gemini-3.5-flash-lite"
+    llm_fallback_models: list[str] = Field(
+        default_factory=lambda: ["gemini-3.1-flash-lite", "gemini-3.5-flash"],
+        description="Tried in order when the primary model errors (e.g. 503 overload).",
+    )
+    llm_timeout_s: float = 25.0
+    llm_cooldown_s: float = Field(default=60.0, description="Skip a failed model this long.")
+    llm_max_retries: int = Field(
+        default=0, ge=0, description="Retries per model; fallback models handle overloads."
+    )
+
+    # --- Agent ---
+    agent_max_research_steps: int = Field(default=3, ge=1, description="Tool-calling rounds.")
+    agent_max_answer_attempts: int = Field(default=2, ge=1, description="Generate+verify tries.")
+    agent_judge_enabled: bool = True
+    agent_max_expanded_sections: int = Field(
+        default=3, ge=0, description="Selected chunks are expanded to their full sections."
+    )
+
+    # --- Session memory ---
+    memory_backend: str = Field(default="postgres", pattern="^(postgres|memory)$")
+    memory_prompt_turns: int = Field(default=6, ge=0, description="Turns shown to the LLM.")
 
 
 @lru_cache(maxsize=1)

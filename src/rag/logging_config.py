@@ -40,5 +40,5 @@ def configure_logging(level: str = "INFO", json_output: bool = False) -> None:
     root.handlers[:] = [handler]
     root.setLevel(level.upper())
     # Third-party libraries are noisy at INFO.
-    for noisy in ("httpx", "httpx2", "huggingface_hub", "fastembed"):
+    for noisy in ("httpx", "httpx2", "huggingface_hub", "fastembed", "google_genai"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
