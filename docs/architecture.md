@@ -1,11 +1,11 @@
 # Architecture & design choices
 
-Status: **v0.1 draft** (Task 1). Diagrams: [`diagrams/`](diagrams/README.md). Implementation decisions: [`decisions.md`](decisions.md).
+Diagrams: [`diagrams/`](diagrams/README.md). Implementation decisions: [`decisions.md`](decisions.md).
 
 The assistant answers employee questions about internal policies (ApexNova
 Commerce Group: refunds, theft handling, identity verification, customer
 interaction, data privacy), for a specific policy year or version when asked.
-**Factual correctness is the primary objective**, so the design favours
+**Factual correctness is the primary objective!!!**, so the design favours
 answers that are grounded, version-correct, cited and checked over answers
 that are merely fluent, and prefers "the policy doesn't say" to a guess.
 
@@ -94,12 +94,12 @@ Answer format (matches the expected output in the brief): **decision** first ("d
 
 | Logical component | Azure | AWS |
 |---|---|---|
-| Kubernetes | AKS (+ KEDA add-on) | EKS (+ KEDA) |
+| Kubernetes|
 | Postgres + pgvector | Azure Database for PostgreSQL Flexible Server | RDS / Aurora PostgreSQL |
 | Object storage | Blob Storage (versioning, immutability policy) | S3 (versioning, Object Lock) |
 | Queue | Service Bus | SQS |
 | Redis | Azure Cache for Redis | ElastiCache |
-| LLM / embeddings | Azure OpenAI, or Anthropic via gateway | Bedrock |
+| LLM / embeddings | Azure OpenAI, or Anthropic??? via gateway | Bedrock |
 | IdP | Entra ID | Cognito / corporate IdP |
 | Secrets | Key Vault | Secrets Manager |
 | Edge | Front Door + WAF | CloudFront + WAF |
