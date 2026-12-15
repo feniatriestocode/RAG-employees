@@ -1,6 +1,6 @@
 # 2. High-level architectural flow
 
-How data, processes and components interact. Three views:
+How the data, the processes and the components fit together, from three angles:
 
 1. **System overview**: the offline ingestion pipeline and the online query path, and the store they share.
 2. **Agent flow (LangGraph)**: the step-by-step reasoning graph behind `POST /v1/chat`.
@@ -46,7 +46,7 @@ flowchart TB
 
 ## 2.2 Agent flow (LangGraph state graph)
 
-The agent never answers from model memory: every statement in the final answer must be backed by a chunk returned by a tool in this turn, and is checked before it is returned.
+The agent never answers from what the model happens to remember. Every statement in the final answer has to be backed by a chunk that a tool returned for this question, and it gets checked before it goes out.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 260, "htmlLabels": true}}}%%
@@ -130,4 +130,4 @@ sequenceDiagram
   UI-->>E: answer with "2020 policy" badge and page links
 ```
 
-A follow-up like *"And what does the current policy say?"* reuses the topic from session memory, resolves `current` to the 2024 version, and the agent can call `compare_versions` to highlight what changed.
+A follow-up like *"And what does the current policy say?"* picks up the topic from the session memory, turns `current` into the 2024 version, and the agent can call `compare_versions` to point out what changed.

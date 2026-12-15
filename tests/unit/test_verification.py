@@ -45,3 +45,21 @@ def test_detects_each_failure_mode():
 def test_not_covered_decision_needs_no_citation():
     draft = _draft(_pt([], ""), answer_type="not_covered")
     assert check_draft(draft, EVIDENCE, ["v2020"]) == {}
+
+
+def test_quote_may_join_fragments_from_different_cited_chunks():
+    evidence = {
+        **EVIDENCE,
+        "E3": {
+            "alias": "E3",
+            "chunk_id": "v2020:s2:c0",
+            "version_id": "v2020",
+            "text": "Incidents must be logged within 30 minutes of occurrence.",
+        },
+    }
+    joined = "permitted exclusively within a 7-day window ... logged within 30 minutes"
+    assert check_draft(_draft(_pt(["E1", "E3"], joined)), evidence, ["v2020"]) == {}
+    # Each fragment must still be exact, and only cited chunks count.
+    assert check_draft(_draft(_pt(["E1"], joined)), evidence, ["v2020"])
+    wrong = "permitted exclusively within a 7-day window ... logged within 20 minutes"
+    assert check_draft(_draft(_pt(["E1", "E3"], wrong)), evidence, ["v2020"])

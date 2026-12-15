@@ -29,11 +29,20 @@ def normalize(text: str) -> str:
 
 def quote_in_text(quote: str, text: str) -> bool:
     """True if the quote (fragments split on '...') appears verbatim in text."""
-    haystack = normalize(text)
+    return quote_in_any(quote, [text])
+
+
+def quote_in_any(quote: str, texts: Sequence[str]) -> bool:
+    """True if every '...'-separated fragment appears verbatim in at least one of the texts.
+
+    A point may cite several chunks (e.g. the 2020 and 2024 rule in a comparison) and quote
+    from each; every fragment must still be an exact excerpt of a cited chunk.
+    """
+    haystacks = [normalize(t) for t in texts]
     fragments = [normalize(f) for f in _ELLIPSIS.split(quote) if f.strip()]
     if not fragments or sum(len(f.split()) for f in fragments) < _MIN_QUOTE_FRAGMENT:
         return False
-    return all(f in haystack for f in fragments)
+    return all(any(f in h for h in haystacks) for f in fragments)
 
 
 def points(draft: DraftAnswer) -> list[AnswerPoint]:
@@ -57,6 +66,9 @@ def check_draft(
             problems[i] = f"cites unknown evidence {missing}"
         elif any(c["version_id"] not in allowed for c in cited if c):
             problems[i] = "cites a policy version outside the requested scope"
-        elif not any(quote_in_text(point.quote, c["text"]) for c in cited if c):
-            problems[i] = "quote is not a verbatim excerpt of the cited evidence"
+        elif not quote_in_any(point.quote, [c["text"] for c in cited if c]):
+            problems[i] = (
+                "quote is not a verbatim excerpt of the cited evidence (copy the exact words; "
+                'join sentences that are not adjacent with " ... ")'
+            )
     return problems

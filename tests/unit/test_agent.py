@@ -154,11 +154,12 @@ ALL_SUPPORTED = Judgement(
 )
 
 
-def make_agent(llm, **settings) -> tuple[PolicyAgent, FakeRetriever]:
+def make_agent(llm, audit=None, **settings) -> tuple[PolicyAgent, FakeRetriever]:
     s = Settings(_env_file=None, memory_backend="memory", **settings)
     retriever = FakeRetriever()
     nodes = AgentNodes(llm, retriever, FakeRepo(), s, today=lambda: date(2026, 12, 14))  # type: ignore[arg-type]
-    return PolicyAgent(build_graph(nodes, s, InMemorySaver())), retriever
+    graph = build_graph(nodes, s, InMemorySaver())
+    return PolicyAgent(graph, audit=audit, llm_model="test-model"), retriever
 
 
 def test_answers_with_citations_from_the_requested_year():
@@ -334,6 +335,36 @@ def test_unsupported_action_is_dropped_on_last_attempt():
     assert len(r.actions) == 1
 
 
+def test_action_failing_quote_check_is_dropped_and_rest_still_judged():
+    # The model keeps adding a point whose "quote" is not in the evidence (e.g. a version note).
+    bad_action = GOOD.model_copy(
+        update={
+            "actions": [
+                AnswerPoint(
+                    text="There is no 2023 edition.",
+                    chunk_ids=["E1"],
+                    quote="There is no 2023 edition; the 2022 version was in effect",
+                )
+            ]
+        }
+    )
+    decision_ok = Judgement(checks=[PointCheck(index=0, supported=True)])
+    llm = (
+        ScriptedLLM()
+        .add(QueryAnalysis, analysis())
+        .add("tools", finish())
+        .add(DraftAnswer, bad_action, bad_action)
+        .add(Judgement, decision_ok)
+    )
+    agent, _ = make_agent(llm)
+    r = agent.ask("q", "s")
+    assert r.status is ResponseStatus.ANSWERED
+    assert r.verification.status is VerificationStatus.PARTIAL
+    assert r.actions == [] and r.decision.text == "Decline the refund."
+    assert "2023" in r.verification.issues[0]
+    assert llm.calls.count("Judgement") == 1  # the trimmed answer was still fact-checked
+
+
 def test_judge_outage_degrades_to_citation_checks():
     llm = (
         ScriptedLLM()
@@ -378,6 +409,36 @@ def test_session_memory_keeps_history_and_scope():
     assert [t["role"] for t in history] == ["user", "assistant"] * 2
     assert history[2]["content"] == "And store credit?"
     assert agent.history("other-session") == []
+
+
+class RecordingAudit:
+    def __init__(self):
+        self.records = []
+
+    def record(self, r):
+        self.records.append(r)
+
+
+def test_every_answer_and_failure_is_audited():
+    audit = RecordingAudit()
+    llm = (
+        ScriptedLLM()
+        .add(QueryAnalysis, analysis(), LLMUnavailableError("503"))
+        .add("tools", finish())
+        .add(DraftAnswer, GOOD)
+        .add(Judgement, ALL_SUPPORTED)
+    )
+    agent, _ = make_agent(llm, audit=audit)
+    agent.ask("2020 refund?", "s", request_id="req-1")
+    with pytest.raises(LLMUnavailableError):
+        agent.ask("again?", "s")
+
+    ok, failed = audit.records
+    assert (ok.request_id, ok.status, ok.verification_status) == ("req-1", "answered", "passed")
+    assert ok.version_ids == [V2020.version_id]
+    assert ok.cited_chunk_ids == [f"{V2020.version_id}:s1:c0", f"{V2020.version_id}:s1:c1"]
+    assert ok.llm_model == "test-model" and ok.prompt_version and ok.answer
+    assert failed.status == "error" and "LLMUnavailableError" in failed.error
 
 
 def test_input_validation():

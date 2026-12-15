@@ -1,185 +1,261 @@
 # Decision log
 
-Implementation decisions, newest last. Each entry records what was chosen, why, and what
-was rejected, so reviewers can follow the reasoning without reading the code. The
-high-level design lives in [architecture.md](architecture.md).
+These are the choices I made while building this, newest at the bottom. For each one
+there's what I picked, why, and what I passed on. The idea is that you can follow the
+reasoning without digging through the code. The big-picture design is in
+[architecture.md](architecture.md).
 
-Format: **Context** → **Decision** → **Why** → **Alternatives considered** → **Consequences**.
+Each entry roughly follows: **Context** → **Decision** → **Why** → **Alternatives** → **Consequences**.
 
 ---
 
-## Project-level (Task 1, 2026-12-14)
+## Project level (Task 1, 2026-12-14)
 
 | # | Decision | Why |
 |---|---|---|
-| D1 | **UI: Streamlit** | Fast to build a chat UI in Python; same language as the backend. React is noted as the production path. |
-| D2 | **LLM: Google Gemini (AI Studio free tier)** behind a provider-agnostic client | The project must cost nothing. Gemini's free tier needs no card and handles tool calling and structured output well. OpenAI and Anthropic need prepaid credit. Groq and Ollama remain free fallbacks. |
-| D3 | **Embeddings: local model** | No key, no cost, reproducible, no data leaves the machine. |
-| D4 | **Deployment: cloud-agnostic** (Kubernetes + managed services) | Avoids lock-in; Azure/AWS mappings are kept for reference. |
-| D5 | **Raw data is git-ignored** (`data/raw/*`) | Source documents are provided separately and may be confidential in a real deployment. |
+| D1 | **UI: Streamlit** | It's quick to build a chat UI with it, and it's Python like the backend. For a real product I'd go with React. |
+| D2 | **LLM: Google Gemini (AI Studio free tier)** behind a client that doesn't care about the provider | This had to cost nothing. Gemini's free tier doesn't ask for a card, and it's good at tool calling and structured output. OpenAI and Anthropic need prepaid credit. Groq and Ollama are free backups if I ever need them. |
+| D3 | **Embeddings: a local model** | No key, no bill, the same results every time, and the documents never leave the machine. |
+| D4 | **Deployment: cloud agnostic** (Kubernetes plus managed services) | No lock-in. I still note how it maps to Azure and AWS. |
+| D5 | **Raw data is git-ignored** (`data/raw/*`) | The source documents come separately, and in a real company they'd probably be confidential. |
 
 ---
 
 ## Step 1: Foundations
 
-### D6. Configuration via `pydantic-settings`
-- **Decision:** one `Settings` class ([config.py](../src/rag/config.py)) reads env vars and `.env`. Every tunable (models, chunk sizes, top-k, DB URL) lives there.
-- **Why:** typed, validated at start-up (fails fast on bad values), with one place to change behaviour per environment (12-factor).
-- **Alternatives:** YAML config files (another format to validate), constants in code (needs a redeploy to tune).
+### D6. Settings with `pydantic-settings`
+- **Decision:** one `Settings` class ([config.py](../src/rag/config.py)) reads environment variables and `.env`. Everything you might want to tweak (models, chunk sizes, top-k, the database URL) lives there.
+- **Why:** it's typed and checked at start-up, so a bad value stops the app straight away instead of halfway through a question. And there's exactly one place to change things per environment (the 12-factor way).
+- **Alternatives:** YAML files (one more format to validate), or constants in the code (you'd need a redeploy just to tune something).
 
-### D7. Postgres 17 + pgvector 0.8 in Docker Compose, host port 5433
-- **Decision:** image `pgvector/pgvector:0.8.1-pg17`, mapped to port 5433 with a health check and a named volume.
-- **Why:** one transactional store for version metadata, vectors and full-text search, so a version filter, a vector search and a keyword search run in the same database and a new version is activated atomically. pgvector 0.8 adds *iterative index scans*, which keep HNSW results complete when a `WHERE version_id = …` filter removes most rows. Port 5433 avoids clashing with a local Postgres.
-- **Alternatives:** a dedicated vector DB such as Qdrant or Weaviate (a second store to keep consistent with version metadata); FAISS or Chroma files (no transactions, weak metadata filtering).
-- **Consequences:** if the corpus outgrows Postgres, the retriever is behind an interface, so the vector store can be swapped.
+### D7. Postgres 17 with pgvector 0.8 in Docker Compose, on port 5433
+- **Decision:** image `pgvector/pgvector:0.8.1-pg17`, mapped to port 5433, with a health check and a named volume.
+- **Why:** one database holds the version info, the vectors and the full-text index. So filtering by version, searching by meaning and searching by keywords all happen in the same place, and a new version goes live in one transaction. pgvector 0.8 also brings *iterative index scans*, which keep the HNSW results complete even when a `WHERE version_id = …` filter throws away most rows. Port 5433 just avoids clashing with a Postgres you might already have running.
+- **Alternatives:** a separate vector database like Qdrant or Weaviate (a second store to keep in sync with the version info), or FAISS or Chroma files (no transactions, and weak filtering).
+- **Consequences:** if the documents ever outgrow Postgres, the retriever sits behind an interface, so I can swap the vector store.
 
-### D8. Schema as idempotent SQL, applied at start-up
-- **Decision:** [schema.sql](../src/rag/vectorstore/schema.sql) uses `CREATE … IF NOT EXISTS` and runs on every start. The embedding dimension is checked against the configured model.
-- **Why:** simplest reliable option for a PoC. The dimension check stops a model change from silently corrupting the index.
-- **Alternatives:** Alembic migrations, the right choice once the schema starts evolving with real data (noted as a follow-up).
+### D8. The schema is plain SQL that's safe to rerun, applied at start-up
+- **Decision:** [schema.sql](../src/rag/vectorstore/schema.sql) uses `CREATE … IF NOT EXISTS` and runs on every start. It also checks that the embedding size matches the configured model.
+- **Why:** it's the simplest thing that works reliably for a PoC. The size check stops a model change from quietly breaking the index.
+- **Alternatives:** Alembic migrations. That's the right move once the schema starts changing with real data, and it's on the follow-up list.
 
-### D9. Validity windows stored, not inferred at query time
-- **Decision:** `document_version` has `effective_from` and `effective_to` (exclusive, `NULL` = in effect now). `effective_to` is recomputed for the whole family, in the same transaction, whenever a version is indexed.
-- **Why:** "which version applied on date X" becomes a simple, indexable lookup, and ingesting files out of order still gives correct windows.
+### D9. I store when each version was in effect, instead of working it out at query time
+- **Decision:** `document_version` has `effective_from` and `effective_to` (`effective_to` is exclusive, and `NULL` means it's still in effect). Whenever a version is indexed, `effective_to` is recalculated for the whole policy family in the same transaction.
+- **Why:** "which version applied on date X?" becomes a simple lookup with an index behind it. And it still comes out right if files are ingested in a random order.
 
-### D10. Plain dataclasses for the domain, repository for SQL
-- **Decision:** [models.py](../src/rag/models.py) holds frozen dataclasses with no I/O. All SQL lives in [repository.py](../src/rag/vectorstore/repository.py), using psycopg 3 with parameterised queries. [services.py](../src/rag/services.py) wires everything together.
-- **Why:** logic is unit-testable with fakes (no database needed), and dependencies are explicit.
-- **Alternatives:** an ORM such as SQLAlchemy (adds weight without benefit for a handful of hand-tuned queries, especially vector and full-text SQL).
+### D10. Plain dataclasses for the data, one repository for all the SQL
+- **Decision:** [models.py](../src/rag/models.py) has frozen dataclasses that don't touch the database. All the SQL lives in [repository.py](../src/rag/vectorstore/repository.py), using psycopg 3 with parameterised queries. [services.py](../src/rag/services.py) wires it all together.
+- **Why:** the logic can be unit-tested with fakes, without a database, and it's always clear what depends on what.
+- **Alternatives:** an ORM like SQLAlchemy. It adds weight without much benefit for a handful of hand-tuned queries, especially the vector and full-text ones.
 
-### D11. Logging: readable locally, JSON in production
+### D11. Logs you can read locally, JSON in production
 - **Decision:** `LOG_JSON=true` switches to one JSON object per line.
-- **Why:** log aggregators parse JSON; humans read plain text.
+- **Why:** log tools like JSON, people like plain text.
 
 ---
 
 ## Step 2: PDF ingestion
 
-### D12. PyMuPDF with layout-aware heading detection
-- **Decision:** headings are found by font size and weight relative to the body text. Numbered headings (`3. Customer Communication`) are preferred; otherwise the most common heading size is used. Page numbers are kept for each paragraph.
-- **Why:** the provided PDFs use 18 pt for the company, 14 pt bold for the title and section headings, and 11 pt for body text. Using relative sizes rather than this exact template means other PDFs work too. Page numbers are needed for citations.
-- **Alternatives:** `pdfplumber` (slower), `unstructured` (heavy dependencies), LLM-based parsing (costly, non-deterministic, can alter text).
-- **Consequences:** scanned PDFs (no text layer) are rejected with a clear error. OCR is a planned fallback.
+### D12. PyMuPDF, finding headings from the layout
+- **Decision:** I spot headings by their font size and weight compared with the body text. Numbered headings (`3. Customer Communication`) win. If there aren't any, I use the most common heading size. Every paragraph keeps its page number.
+- **Why:** the PDFs use 18 pt for the company name, 14 pt bold for the title and the section headings, and 11 pt for the body. Going by relative sizes instead of this exact template means other PDFs work too. And I need page numbers for the citations.
+- **Alternatives:** `pdfplumber` (slower), `unstructured` (lots of heavy dependencies), or having an LLM parse the PDF (costs money, isn't repeatable, and can change the text).
+- **Consequences:** scanned PDFs with no text layer get rejected with a clear error. OCR is a planned fallback.
 
-### D13. Metadata precedence: uploader override > document title > file name; fail if no year
-- **Decision:** the year and policy family come from the title line ("Customer Management Guidelines - 2020"), then from the file name. The CLI accepts `--year`, `--version`, `--family` and `--effective-from` overrides.
-- **Why:** a wrong year would make every version-aware answer wrong, so ingestion fails loudly instead of guessing.
+### D13. Where the year comes from: the uploader first, then the title, then the file name, and no year means no ingest
+- **Decision:** the year and the policy family come from the title line ("Customer Management Guidelines - 2020"), or failing that from the file name. The CLI also takes `--year`, `--version`, `--family` and `--effective-from` to override them.
+- **Why:** a wrong year would make every version-aware answer wrong. So if I can't tell, ingestion fails loudly rather than guessing.
 
-### D14. Assumption: a yearly edition takes effect on 1 January of its year
-- **Why:** the documents carry no effective date. This is the most natural reading and can be overridden per file.
-- **Consequences:** the 2022 edition is in effect until the 2024 edition starts, so a question about 2023 is answered from 2022, with a note saying so.
+### D14. Assumption: each yearly edition starts on 1 January of its year
+- **Why:** the documents don't say when they take effect. This is the most natural reading, and you can override it per file.
+- **Consequences:** the 2022 edition stays in effect until the 2024 one starts. So a question about 2023 is answered from 2022, with a note that says so.
 
-### D15. Section-aware, sentence-aligned chunks (~160 words, 1-sentence overlap)
-- **Decision:** chunks never cross a section boundary. Within a section, text is split on sentence boundaries into windows of about 160 words (at most 240), with the last sentence repeated at the start of the next chunk. Sentences split by a page break are rejoined and keep both page numbers.
-- **Why:** every chunk can be cited as "document, § section, page". The sections are long (280–480 words, several rules each), so smaller chunks make retrieval more precise. The overlap keeps a rule that straddles two chunks findable. A `get_section` tool (step 4) can expand to the full section when needed.
-- **Alternatives:** fixed-size token windows (cut rules mid-sentence and mix sections); whole sections as chunks (too coarse; one embedding for five different rules).
+### D15. Chunks follow sections and sentences (about 160 words, with a one-sentence overlap)
+- **Decision:** a chunk never crosses into another section. Inside a section, the text is split at sentence boundaries into pieces of about 160 words (240 at most), and the last sentence of each piece is repeated at the start of the next. Sentences broken by a page break are stitched back together and keep both page numbers.
+- **Why:** every chunk can be cited as "document, § section, page". The sections are long (280 to 480 words, with several rules each), so smaller chunks make search more precise. The overlap means a rule that sits across two chunks can still be found. And if more context is needed, the `get_section` tool (step 4) pulls in the whole section.
+- **Alternatives:** fixed-size token windows (they cut rules mid-sentence and mix sections together), or one chunk per section (too coarse, since one embedding would have to cover five different rules).
 
-### D16. Contextual embedding text
+### D16. Embedding text with its context
 - **Decision:** each chunk is embedded as `"<document title> | <section title>\n<text>"`.
-- **Why:** chunks inherit their section's topic ("Refund Policy"), which improves matching for questions that use the section's vocabulary.
+- **Why:** the chunk picks up its section's topic ("Refund Policy"), which helps it match questions that use that section's words.
 
-### D17. Idempotent ingestion keyed by SHA-256; atomic activation
-- **Decision:** the file hash is computed while streaming the file. An already-indexed hash is skipped. A new version's chunks and status are written in one transaction.
-- **Why:** re-running ingestion or retrying a job is always safe, and readers never see a half-indexed document. Streaming keeps memory constant for large files.
+### D17. Ingestion keyed by SHA-256, so it's safe to rerun, and new versions go live in one go
+- **Decision:** the file's hash is worked out while streaming it. If that hash is already indexed, I skip it. A new version's chunks and status are written in a single transaction.
+- **Why:** rerunning ingestion or retrying a job never breaks anything, and nobody ever sees a half-indexed document. Streaming keeps memory flat even for big files.
 
 ---
 
 ## Step 3: Retrieval
 
-### D18. Version resolution is deterministic code, not the LLM
-- **Decision:** [versioning.py](../src/rag/retrieval/versioning.py) maps a scope (`current`, a year, a date, or a version label) to a concrete version, per policy family. The LLM will only *extract* the scope from the question.
-- **Rules:** an edition with the exact year wins. Otherwise, the version in effect on 1 January of that year is used, and the answer is marked not exact with an explanation. A year before the first version returns "no version" plus the list of available versions, never a guess.
-- **Why:** this is the main guard against answering from the wrong year, and it is fully unit-tested.
+### D18. Code picks the policy version, not the LLM
+- **Decision:** [versioning.py](../src/rag/retrieval/versioning.py) turns a scope (`current`, a year, a date or a version label) into an actual version, per policy family. The LLM only *pulls the scope out* of the question.
+- **Rules:** if there's an edition for that exact year, it wins. If not, I use the version that was in effect on 1 January of that year, mark the answer as not exact and explain why. A year before the first version gives "no version" plus the list of versions I do have. It never guesses.
+- **Why:** this is my main protection against answering from the wrong year, and it's fully covered by unit tests.
 
-### D19. Hybrid search: vector + full-text, fused with reciprocal rank fusion (RRF)
-- **Decision:** both searches are filtered to the resolved version(s). Full-text search uses OR semantics over the question's terms, with section titles weighted higher. The two result lists are fused with RRF (k = 60).
-- **Why:** policy answers hinge on exact terms and numbers ("7 days", "paper receipt") that embeddings can blur, while embeddings catch paraphrases. RRF needs no score calibration between the two searches.
-- **Alternatives:** vector-only search (misses exact terms); a weighted sum of scores (the scores are not comparable, so it needs tuning).
+### D19. Hybrid search: meaning plus keywords, combined with reciprocal rank fusion (RRF)
+- **Decision:** both searches only look inside the chosen version(s). The keyword search matches any of the question's words (OR), and section titles count for more. The two result lists are merged with RRF (k = 60).
+- **Why:** policy answers often hang on exact words and numbers ("7 days", "paper receipt"), and embeddings can blur those. Embeddings, on the other hand, catch it when the question uses different words than the document. RRF doesn't need the two searches' scores to be on the same scale.
+- **Alternatives:** vector search alone (misses exact terms), or adding up weighted scores (the scores aren't comparable, so it needs tuning).
 
-### D20. Cross-encoder reranking of the fused candidates
-- **Decision:** up to 40 fused candidates are rescored by `Xenova/ms-marco-MiniLM-L-12-v2` and the top-k (default 5) are returned. It can be disabled with `RERANKER_ENABLED=false`.
-- **Why:** a cross-encoder reads the question and passage together, which is much more precise. It is too slow to run over the whole corpus, so it only reorders the candidates.
+### D20. A cross-encoder reranks the merged results
+- **Decision:** up to 40 merged candidates get rescored by `Xenova/ms-marco-MiniLM-L-12-v2`, and I keep the top-k (5 by default). You can turn it off with `RERANKER_ENABLED=false`.
+- **Why:** a cross-encoder reads the question and the passage together, so it's much more precise. It's too slow to run over everything, so it only reorders the shortlist.
 
-### D21. Local models via fastembed (ONNX, CPU): `BAAI/bge-base-en-v1.5` (768-d)
-- **Why:** no PyTorch install (much lighter), runs on CPU, free. The base model was chosen over the small one because correctness is the priority; it is still fast at this corpus size. Models are cached in `~/.cache/rag-employees/models`, because fastembed's default `/tmp` is wiped on reboot.
-- **Alternatives:** sentence-transformers with PyTorch (heavier install); hosted embedding APIs (cost, and data leaves the machine).
+### D21. Local models through fastembed (ONNX, CPU): `BAAI/bge-base-en-v1.5` (768 dimensions)
+- **Why:** no PyTorch to install (much lighter), it runs on a normal CPU, and it's free. I picked the base model over the small one because getting things right matters most here, and it's still fast with this many documents. Models are cached in `~/.cache/rag-employees/models`, because fastembed's default, `/tmp`, gets wiped on reboot.
+- **Alternatives:** sentence-transformers with PyTorch (a heavier install), or hosted embedding APIs (they cost money, and the data leaves the machine).
 
 ---
 
 ## Step 4: Agent tools
 
-### D22. Tools are pydantic schemas; execution is ours and scope-bound
-- **Decision:** the research LLM sees four tools: `search_policy`, `get_section`, `compare_versions` and `finish_research` ([tools.py](../src/rag/agent/tools.py)). A graph node executes them with access to the state, so `search_policy` can only search the versions resolved for this turn, and `get_section` refuses versions outside the scope.
-- **Why:** the model chooses *what* to look up, but code decides *where* it may look. A model cannot "decide" to read the 2024 policy for a 2020 question.
-- **Alternatives:** LangGraph's prebuilt `ToolNode` with free-standing tools (no access to per-turn scope without global state).
+### D22. Tools are pydantic schemas, and I run them, inside the allowed scope
+- **Decision:** the research LLM gets four tools: `search_policy`, `get_section`, `compare_versions` and `finish_research` ([tools.py](../src/rag/agent/tools.py)). A graph node runs them and can see the state. That's how `search_policy` only searches the versions picked for this question, and how `get_section` says no to versions outside that scope.
+- **Why:** the model decides *what* to look up, but the code decides *where* it's allowed to look. The model can't just "decide" to read the 2024 policy for a 2020 question.
+- **Alternatives:** LangGraph's ready-made `ToolNode` with standalone tools. Those can't see the per-question scope unless I use global state.
 
-### D23. Short evidence aliases (E1, E2, …) instead of chunk ids
-- **Why:** the LLM copies `E3` reliably; long ids like `customer-management-guidelines-2020:s1:c0` invite copy errors. Aliases map back to real chunk ids before anything is returned.
+### D23. Short evidence names (E1, E2, …) instead of chunk ids
+- **Why:** the LLM copies `E3` without mistakes, while long ids like `customer-management-guidelines-2020:s1:c0` invite typos. The short names are swapped back to the real chunk ids before anything goes out.
 
-### D24. `finish_research` doubles as the evidence grader
-- **Decision:** research ends when the model calls `finish_research(relevant_chunk_ids, sufficient, reason)`. `sufficient=false` leads to an "the policy does not cover this" answer.
-- **Why:** grading in the same call that gathers evidence saves one LLM round-trip per question. That matters on a free tier with per-minute limits. The grade is still a separate, explicit step in the graph.
+### D24. `finish_research` also grades the evidence
+- **Decision:** research ends when the model calls `finish_research(relevant_chunk_ids, sufficient, reason)`. If `sufficient=false`, the answer becomes "the policy doesn't cover this".
+- **Why:** grading in the same call that collects the evidence saves one LLM round trip per question, which matters on a free tier with per-minute limits. The grade is still its own clear step in the graph.
 
 ---
 
 ## Step 5: LangGraph agent
 
-### D25. Graph: understand → resolve versions → retrieve → research ⇄ tools → check evidence → generate → verify
-- Implemented in [graph.py](../src/rag/agent/graph.py), matching diagram §2.2. Routing functions are pure and unit-tested. Loops are bounded: at most 3 research rounds and 2 generate/verify attempts.
-- **Retrieval is seeded by code** with the 1–3 queries planned in `understand` *before* the research LLM runs, so in the common case the agent finishes in one tool call. The LLM only searches again when something is missing.
+### D25. The graph: understand → resolve versions → retrieve → research ⇄ tools → check evidence → generate → verify
+- It's in [graph.py](../src/rag/agent/graph.py) and matches diagram §2.2. The routing functions are pure and unit-tested. The loops have limits: at most 3 research rounds and 2 tries at writing and checking an answer.
+- **Code kicks off the search** with the 1 to 3 queries that `understand` came up with, *before* the research LLM even runs. So usually the agent is done after one tool call, and the LLM only searches again if something's missing.
 - **Typical cost:** 4 LLM calls per question (understand, research, answer, fact check).
 
-### D26. Selected chunks are expanded to their full section (deterministic)
-- **Why:** policy sections state a rule in one chunk and the handling procedure in the next. In testing, the 2020 answer missed "offer to involve a manager" until the whole Refund Policy section was passed to the answer step. Sections are small (about 3 chunks), so this is cheap.
+### D26. Picked chunks get expanded to their whole section (done by code)
+- **Why:** sections often state a rule in one chunk and how to handle it in the next. In testing, the 2020 answer kept missing "offer to involve a manager" until I passed the whole Refund Policy section to the answer step. Sections are small (about 3 chunks), so this is cheap.
 
-### D27. Structured answer: decision + actions, each with chunk ids and a verbatim quote
-- **Decision:** the answer schema ([schemas.py](../src/rag/generation/schemas.py)) forces the shape of the expected answer ("Decline the refund. Action: …"). Every point must carry its evidence ids and a verbatim quote.
-- **Why:** quotes make every statement checkable by code, and the UI can show them as sources.
+### D27. A structured answer: a decision plus actions, each with chunk ids and a word-for-word quote
+- **Decision:** the answer schema ([schemas.py](../src/rag/generation/schemas.py)) forces the answer into the expected shape ("Decline the refund. Action: …"). Every point has to carry its evidence ids and an exact quote.
+- **Why:** the quotes mean code can check every statement, and the UI can show them as sources.
 
-### D28. Two-layer verification: deterministic checks first, then an LLM judge
-- **Code checks** ([verification.py](../src/rag/agent/verification.py)): every point is cited; cited ids exist; cited chunks belong to the requested versions; the quote appears verbatim in a cited chunk (tolerant only of case, whitespace, curly quotes and `...`).
-- **LLM judge:** checks that each statement is actually supported (not just quoted) by its evidence.
-- **On failure:** regenerate once with the problems as feedback. If it still fails: drop unsupported action points if the decision itself is supported (`partial`); otherwise return no answer (`unverified`) and point to the sources.
-- **Degradation:** if the judge is unavailable (all models overloaded), the answer is returned with `verification=citations_only`, so the code checks still guarantee grounded citations. A failure of any *other* LLM step raises `LLMUnavailableError` (the API will map it to HTTP 503).
+### D28. Two layers of checking: code first, then an LLM judge
+- **Code checks** ([verification.py](../src/rag/agent/verification.py)): every point has a citation, the cited ids exist, the cited chunks belong to the requested versions, and the quote appears word for word in a cited chunk. The only things it forgives are case, spacing, curly quotes and `...`.
+- **LLM judge:** checks that each statement is actually backed by its evidence, not just quoted.
+- **When a check fails:** I write the answer again once, with the problems as feedback. If it still fails, there are two options. If the decision itself holds up, I drop the action points that don't (`partial`). If it doesn't, I return no answer at all (`unverified`) and point to the sources.
+- **When things are down:** if the judge isn't available (all models overloaded), the answer goes out marked `verification=citations_only`. The code checks still guarantee the citations are real. If any *other* LLM step fails, I raise `LLMUnavailableError`, which the API turns into HTTP 503.
 
-### D29. Abstain, clarify, out-of-scope and "no such version" are first-class outcomes
-- Each has its own node and response status, instead of the LLM improvising. A year before the first edition (e.g. 2015) returns the list of available versions; it never falls back to the nearest one.
+### D29. "Can't answer", "please clarify", "off topic" and "no such version" are proper outcomes
+- Each one has its own node and its own response status, so the LLM doesn't have to improvise. A year before the first edition (say 2015) gets the list of versions I have. It never falls back to the closest one.
 
-### D30. LLM access: provider-agnostic interface, model fallback chain, circuit breaker
-- **Decision:** nodes depend on a small `LLM` protocol ([llm.py](../src/rag/generation/llm.py)). `GeminiLLM` tries `gemini-3.5-flash-lite`, then `gemini-3.1-flash-lite`, then `gemini-3.5-flash`. A model that fails is skipped for 60 s. Temperature is 0, the timeout is 25 s, and there are no same-model retries.
-- **Why:** on 2026-12-14 the free tier returned frequent 503 (overloaded) and 504 (deadline) errors, and `gemini-2.5-flash` is no longer offered to new keys. Without the breaker, one overloaded model added up to 60 s to every call (a 136 s first run). With it, typical answers take 13–25 s. Swapping providers means implementing the same two-method protocol.
-- **Model choice:** the flash-lite models were the most available; answer quality on the test questions was correct after the prompt and section-expansion fixes. The model is configurable (`LLM_MODEL`).
+### D30. Talking to the LLM: a provider-neutral interface, a list of backup models, and a circuit breaker
+- **Decision:** the nodes only know a small `LLM` protocol ([llm.py](../src/rag/generation/llm.py)). `GeminiLLM` tries `gemini-3.5-flash-lite`, then `gemini-3.1-flash-lite`, then `gemini-3.5-flash`. A model that fails gets skipped for 60 seconds. Temperature is 0, the timeout is 25 seconds, and I don't retry the same model.
+- **Why:** on 2026-12-14 the free tier kept returning 503 (overloaded) and 504 (timeout) errors, and `gemini-2.5-flash` isn't offered to new keys anymore. Without the breaker, one overloaded model added up to 60 seconds to every call (the first run took 136 seconds). With it, answers usually take 13 to 25 seconds. Switching provider just means implementing the same two-method protocol.
+- **Model choice:** the flash-lite models were the most available, and after the prompt and section fixes the answers on my test questions were right. You can change the model with `LLM_MODEL`.
 
-### D31. Prompts are versioned and treat document text as data
-- `PROMPT_VERSION` is stored so audit records can name the prompts used (step 7). Every prompt says that text inside `<evidence>` is quoted policy content, never instructions.
-- Prompt rules added after live testing: carry all facts of the situation into follow-up questions; treat something as allowed only if the evidence explicitly allows it; do not confuse how a refund is paid with what counts as proof of purchase.
+### D31. Prompts have a version, and document text is treated as data
+- `PROMPT_VERSION` is saved so audit records can say which prompts were used (step 7). Every prompt says that whatever is inside `<evidence>` is quoted policy text, never instructions.
+- Rules I added after live testing: follow-up questions carry over every fact of the situation, something only counts as allowed if the evidence says so, and how a refund is paid out is a different thing from what counts as proof of purchase.
 
 ---
 
 ## Step 6: Session memory
 
-### D32. LangGraph Postgres checkpointer, `thread_id = session_id`
-- **Decision:** the whole graph state is checkpointed per session in the same Postgres instance ([memory.py](../src/rag/agent/memory.py)). `history` (the last 20 turns) and `last_scope` persist across turns; all other keys are reset by `start_turn`. `MEMORY_BACKEND=memory` uses an in-process saver for tests.
-- **Why:** durable (survives restarts and works across API replicas, since the pods stay stateless), and native to LangGraph. No extra infrastructure is needed.
-- **How follow-ups work:** `understand` sees the last 6 turns and the previous scope. It rewrites "And what would the current policy say?" into a standalone question that keeps the situation's facts (10 days, bank transaction). `same_as_before` reuses the last version scope.
-- **Alternatives:** Redis (another service and no durability guarantees); storing chat logs in our own table (re-implements what the checkpointer already does).
-- **Follow-up:** summarise conversations that exceed the turn window instead of truncating them.
+### D32. LangGraph's Postgres checkpointer, with `thread_id = session_id`
+- **Decision:** the whole graph state is saved per session in the same Postgres ([memory.py](../src/rag/agent/memory.py)). `history` (the last 20 question and answer pairs) and `last_scope` carry over between questions, and `start_turn` resets everything else. `MEMORY_BACKEND=memory` keeps it in RAM for tests.
+- **Why:** it survives restarts and works with several copies of the API (the pods stay stateless), and it's built into LangGraph. No extra infrastructure.
+- **How follow-ups work:** `understand` sees the last 6 exchanges and the previous scope. It turns "And what would the current policy say?" into a full question that keeps the details (10 days, bank transaction). `same_as_before` reuses the last version scope.
+- **Alternatives:** Redis (one more service, and no durability guarantees), or my own chat table (that would just rebuild what the checkpointer already does).
+- **Follow-up:** summarise long conversations instead of just cutting off the oldest turns.
+
+---
+
+## Step 7: REST API
+
+### D33. FastAPI with an app factory and injected services
+- **Decision:** `create_app(services)` in [app.py](../src/rag/api/app.py). In production the app builds its services at start-up and loads the models right then, so the first request isn't slow. Tests pass in fakes plus the real agent graph with a scripted LLM.
+- **Why:** FastAPI gives me request validation and OpenAPI docs from the same pydantic models the agent already returns. So the API contract can't drift away from the code.
+- **Sync endpoints:** the agent, the database driver and the models are all synchronous. FastAPI runs sync endpoints in a thread pool, so one slow LLM call doesn't hold up other requests. Going async would only pay off with an async LLM client and database driver.
+
+### D34. Audit log: a table I only ever add to, written for every outcome
+- **Decision:** `audit_event` ([audit.py](../src/rag/vectorstore/audit.py)) records the question, its rewritten standalone version, the status, the verification result and its issues, the versions and chunk ids cited, the model, the prompt version, how long it took and the request id. Failed requests get recorded too, with the error.
+- **Why:** auditability is part of the brief. With the chunk ids and the prompt version you can trace any answer back to the exact passages and prompts behind it. If writing the audit record fails, I log it, but the user still gets their answer.
+- **Production:** send the same rows to a SIEM or to object storage with retention rules. Questions can contain personal data, so access has to be restricted.
+
+### D35. One error format and clear status codes
+- 422 for bad input (pydantic validation and the agent's own checks), 503 plus `Retry-After` when no LLM is available, 401 for a wrong API key, 413 for an upload that's too big, and 500 for anything else, without internal details. Every error body includes the `request_id`.
+- The catch-all handler lives in the request-id middleware, so even unexpected errors come with the id you'll find in the logs.
+
+### D36. Request ids
+- If the caller sends an `X-Request-ID`, I only keep it if it's short and safe (letters, digits and `._-`), so nobody can sneak extra lines into the logs. Otherwise I make a new one.
+
+### D37. A simple, optional API key
+- `API_KEY` protects `/v1` and is compared in constant time. The health checks stay open. In production this gets replaced by SSO at the gateway (see the architecture), which is why auth is kept to one dependency that's easy to swap.
+
+### D38. Uploads are indexed right away in the PoC
+- The 4-page PDFs index in about a second, so `POST /v1/documents` indexes on the spot and returns the version id. Duplicates (same SHA-256) return 200 and aren't stored twice.
+- **Production:** the same `IngestionService` runs in a worker fed by a queue (see the architecture diagram), and the endpoint returns 202 with a job id.
+
+### D39. A container image with the models built in, running as a normal user
+- The [Dockerfile](../Dockerfile) installs the package in a build stage and downloads the embedding and reranker models while building. So containers start without downloading anything and only need internet for the LLM. It runs as an unprivileged user and has a health check. The `api` compose service sits behind a profile, so the CLI workflow only needs the database.
+
+---
+
+## Step 8: Evaluation
+
+### D40. A hand-written test set that covers every way the agent can go wrong
+- **Decision:** 34 cases in [questions.json](../data/eval/questions.json), written after reading all 4 PDFs end to end. They cover facts from every year and section, "current" questions, a year with no edition (2023 goes to 2022, flagged as not exact), a year before the first edition, comparisons between years, follow-ups that change or keep the year, off-topic and not-covered questions, a prompt-injection attempt, and the brief's own example.
+- **Why:** the biggest risk here is a *confident answer from the wrong year*. Most cases ask about a value that changes between years (7, 14, 21 or 30 days, or the 100, 150, 200 and 50 euro limits), so an answer from the wrong version fails.
+- **Alternatives:** questions generated by an LLM (faster, but they tend to copy the document's wording and miss the version traps), or RAGAS-style metrics graded by an LLM (useful later, but they're not repeatable and they eat free-tier quota).
+
+### D41. Scoring is done by code, and facts have to be stated, not just quoted
+- **Checks per case:** the outcome (answered, not covered, off topic or no matching version), the exact set of policy versions used (and whether it had to be an exact match), every citation coming from an allowed version, the expected facts (as regexes), no forbidden claims, and the answer passing verification.
+- I only look for facts in the decision and action points, not in the quoted sources. So the agent gets no credit for a fact it only quotes.
+- **Why:** it's repeatable and free, and it can run as a CI gate (`rag eval --min-pass-rate 90`).
+- **Limit:** regexes can't judge how well something is phrased, and they can be too literal. Several early failures were actually correct answers worded differently ("notify the security team", "follow up", "verify the customer's satisfaction", "do not check the ID"). That's why a person reads every failure before anything gets changed. An LLM judge could back up the patterns later.
+
+### D42. LLM outages are counted separately from wrong answers
+- If a case still fails after 2 retries because every model is overloaded or out of quota, it counts as an error, not a wrong answer, and the report shows it. A short pause between cases keeps the run under the free tier's per-minute limits.
+
+### D43. What the evaluation found, and what I fixed
+The first run passed 32 of 34, and I dug into both failures.
+- **Theft protocol, 2024 (my grading was too strict):** the answer said "notify the security team" for the *Alert* step. The pattern now accepts both, because the agent was right.
+- **The 2023 question came back "unverified" (a real bug I could reproduce):**
+  1. The answer step added a point saying "there is no 2023 edition" and "quoted" the system's version note, which isn't policy text. So the quote check rejected it, twice. The prompt now says the version note gets added automatically.
+  2. As a safety net, on the last try any *action* point that fails a check is dropped, and what's left is checked again, fact checker included (status `partial`). The decision itself is never dropped. If it fails, there's no answer.
+  3. The fact checker rejected "21 days" because it didn't know 2023 maps to the 2022 version. Now it's told which versions apply.
+  4. The version ids shown in the answer prompt got cited as if they were evidence ids, which cost an extra try. Now only the research step sees ids, because its tools need them.
+- **Second run (32 of 34):** "follow up" versus "follow-up" was another grading pattern that was too strict. The brief's own example once left out the dispute step (offer a manager, log it), even though earlier runs had it. The answer prompt now asks for the dispute steps whenever the customer insists or the decision is a refusal.
+- **Third run (32 of 34):** two cases that had passed before (comparing 2020 with 2024, and a 2022 question with two time limits) came back "unverified". I couldn't reproduce them (4 out of 4 passed), but the audit log showed why. The decision's quote joined bits from two cited chunks with "...", and the check wanted the whole quote to come from a *single* chunk. Now each bit just has to appear word for word in *one of* the cited chunks. It's just as strict about the wording, but it works for statements that combine two sources. (The agent refused instead of answering, which is the safe way to fail.)
+- **Fourth run: 33 of 34.** I reproduced the last failure (2022 incident timing, unverified twice) and looked at it. The quote joined two sentences that *aren't* next to each other in the PDF without marking the gap, so the check was right to reject it. But the retry feedback never said how to fix it. Now the answer prompt says to join sentences that aren't next to each other with " ... ", and the feedback says the same.
+- **Fifth run:** it hit the free tier's daily quota, so 4 cases couldn't run. Of the 30 that did, 29 passed. The one failure was a correct answer ("Do not check the customer's ID") that a grading pattern missed, and that pattern is fixed now.
+- The prompt version is now `2026-12-15.3`.
 
 ---
 
 ## Verification
 
-**Steps 1–3**
+**Steps 1 to 3**
 
-- 36 unit tests (parser on generated PDFs, chunking, metadata, version resolution, RRF, retriever and ingestion with fakes) and 3 integration tests (real Postgres and the 4 PDFs).
-- Integration checks: validity windows are contiguous (2020 → 2021 → 2022 → 2024 → now). The 2020 refund question returns the 2020 §1 Refund Policy chunk with the 7-day rule first. The 2022 bank-statement rule is found for 2022.
+- 36 unit tests (the parser on generated PDFs, chunking, metadata, version picking, RRF, and the retriever and ingestion with fakes) and 3 integration tests (real Postgres and the 4 PDFs).
+- Integration checks: the date ranges line up with no gaps (2020 → 2021 → 2022 → 2024 → now). The 2020 refund question brings back the 2020 §1 Refund Policy chunk with the 7-day rule first. The 2022 bank statement rule is found for 2022.
 - `ruff` and `mypy --strict` are clean.
 
-**Steps 4–6**
+**Steps 4 to 6**
 
-- 20 more unit tests run the full graph with a scripted LLM and in-memory checkpointer: correct year scoping, tool loop, out-of-scope/clarify paths, the "no such version" case, the "no 2022 edition" note, abstaining, retry after a misquote, never returning an unverified answer, dropping an unsupported action, judge outage, session memory isolation, and input validation. There are also tests for the verification functions and routing limits.
-- Live runs on 2026-12-14, with Gemini via the free tier:
-  - **2020 refund example:** "Decline the refund request", with the 7-day window, the mandatory paper receipt (bank transactions not accepted), and the instruction to explain politely, offer a manager and log it. All cited to 2020 §1 and verified.
-  - **Follow-up "And what would the current policy say?":** answered from 2024. The 30-day window applies, but a bank transaction is *not* among the listed accepted proofs.
-  - **Compare 2020 vs 2024 theft handling:** cites both versions.
-- Totals: 56 unit and 3 integration tests pass; `ruff` and `mypy --strict` are clean.
+- 20 more unit tests run the whole graph with a scripted LLM and in-memory checkpoints. They cover: year scoping, the tool loop, off-topic and clarify paths, "no such version", the "no 2022 edition" note, abstaining, retrying after a misquote, never returning an unverified answer, dropping an unsupported action, a judge outage, keeping sessions apart, and input validation. There are also tests for the verification functions and the routing limits.
+- Live runs on 2026-12-14, with Gemini on the free tier:
+  - **2020 refund example:** "Decline the refund request", with the 7-day window, the paper receipt being mandatory (bank transactions don't count), and the instruction to explain politely, offer a manager and log it. Everything is cited to 2020 §1 and verified.
+  - **Follow-up "And what would the current policy say?":** answered from 2024. The 30-day window applies, but a bank transaction *isn't* one of the accepted proofs listed.
+  - **Comparing 2020 and 2024 theft handling:** cites both versions.
+- Totals: 56 unit and 3 integration tests pass, and `ruff` and `mypy --strict` are clean.
+
+**Step 7**
+
+- 17 API tests drive the real app and agent graph with a scripted LLM. They cover a cited answer, follow-ups and history in one session, passing on and cleaning request ids, the 422, 401, 413, 503 and 500 cases (500 without leaking details), listing policies, PDF upload (overrides, duplicates, rejected files, nothing left lying around), health and readiness, and the OpenAPI schema. Another test checks that both answers and failures get audited.
+- Live run against Postgres and Gemini: the 2020 example and its follow-up were answered and verified (8 and 18 seconds), the history came back, and both requests are in `audit_event` with their versions and cited chunks. Uploading a PDF that was already indexed returned `skipped_duplicate`.
+- Totals: 74 unit and 3 integration tests pass, and `ruff` and `mypy --strict` are clean.
+
+**Step 8**
+
+- 13 unit tests for the evaluation: scoring each check, only counting facts from what the agent itself says, asking the history in the same session, retrying outages, and validating the dataset I ship. 4 more agent and verification tests cover the fixes.
+- Five full runs against Gemini (see [evaluation.md](evaluation.md)): 32, 32, 32 and 33 out of 34, then 29 out of 30 scored once the daily quota ran out. Every single run got the policy version right, only cited the right version, and made no forbidden claims.
+- Totals: 88 unit and 3 integration tests pass, and `ruff` and `mypy --strict` are clean.

@@ -1,13 +1,13 @@
 # 1. Production architecture
 
-Components, deployment and runtime environment of the Policy Assistant.
-The reference deployment is cloud-agnostic (Kubernetes + managed services); a
-suggested Azure mapping is in [`../architecture.md`](../architecture.md#7-cloud-mapping-reference).
+The components of the Policy Assistant, how they're deployed and where they run.
+The reference setup isn't tied to one cloud (Kubernetes plus managed services). If you
+want to see how it maps to Azure or AWS, that's in [`../architecture.md`](../architecture.md#7-cloud-mapping-for-reference).
 
-Two equivalent sources are kept:
+I keep two versions of the same diagram:
 
-- **[`production-architecture.drawio`](production-architecture.drawio)**: the presentation version with a hand-tuned layout (open in draw.io / diagrams.net, or the VS Code draw.io extension). Rendered: [`rendered/production-architecture.png`](rendered/production-architecture.png).
-- **Mermaid** (below): the same components and connections as text, so it renders on any Markdown viewer and diffs cleanly in review.
+- **[`production-architecture.drawio`](production-architecture.drawio)**: the nice-looking one, with a layout tuned by hand (open in draw.io / diagrams.net, or the VS Code draw.io extension). Rendered: [`rendered/production-architecture.png`](rendered/production-architecture.png).
+- **Mermaid** (below): the same components and connections as text, so it shows up in any Markdown viewer and changes are easy to review.
 
 ![Production architecture](rendered/production-architecture.png)
 
@@ -112,11 +112,11 @@ flowchart TB
 
 ## How it scales
 
-| Concern | Mechanism |
+| What could go wrong | How I handle it |
 |---|---|
-| Many concurrent users | UI and Query API are stateless; all conversation state lives in the checkpointer, so any pod can serve any turn. HPA scales on RPS / p95 latency. |
-| Read-heavy retrieval | Retrieval goes to Postgres read replicas; HNSW index for vectors, GIN index for full text; metadata filters (policy family, version, effective dates) applied in the same query. |
-| Many / large PDFs | Ingestion is asynchronous: the API only stores the file and enqueues a job. Workers scale on queue depth, process page-batches, embed in batches, and are idempotent (keyed by file SHA-256), so retries are safe. |
-| Slow or failing LLM provider | LLM gateway with timeouts, retries with backoff, fallback model, per-tenant quotas; Redis cache for repeated questions and embeddings. |
-| Growth beyond one Postgres | Retriever is behind an interface: chunks table can be partitioned (by policy family / active vs archived), and the vector index can move to a dedicated vector DB without touching the agent. |
-| Reliability | Multi-AZ cluster, HA Postgres, dead-letter queue for failed ingestion jobs, readiness/liveness probes, PodDisruptionBudgets. |
+| Lots of users at once | The UI and the Query API don't keep state. All conversation state lives in the checkpointer, so any pod can handle any message. HPA scales on requests per second or p95 latency. |
+| Lots of searching | Searches go to Postgres read replicas. There's an HNSW index for vectors and a GIN index for full text, and the filters (policy family, version, effective dates) are applied in the same query. |
+| Many or big PDFs | Ingestion runs in the background. The API just stores the file and queues a job. Workers scale with the queue length, go through pages in batches, embed in batches, and are safe to rerun (keyed by the file's SHA-256), so retries never break anything. |
+| A slow or broken LLM provider | An LLM gateway with timeouts, retries with backoff, a backup model and per-tenant quotas, plus a Redis cache for repeated questions and embeddings. |
+| Outgrowing one Postgres | The retriever sits behind an interface. The chunks table can be partitioned (by policy family, or active versus archived), and the vector index can move to a dedicated vector database without touching the agent. |
+| Staying up | A cluster across several zones, highly available Postgres, a dead-letter queue for failed ingestion jobs, readiness and liveness probes, and PodDisruptionBudgets. |

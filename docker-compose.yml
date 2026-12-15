@@ -1,5 +1,5 @@
 # Local environment. Production runs the same images on Kubernetes with managed Postgres
-# (see docs/architecture.md). API, worker and UI services are added in later steps.
+# (see docs/architecture.md). The UI service is added in Task 3.
 name: rag-employees
 
 services:
@@ -20,5 +20,22 @@ services:
       timeout: 3s
       retries: 20
 
+  api:
+    build: .
+    profiles: ["api"]   # `docker compose --profile api up` (the DB alone is enough for the CLI)
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-rag}:${POSTGRES_PASSWORD:-rag}@db:5432/${POSTGRES_DB:-rag}
+      LOG_JSON: "true"
+    ports:
+      - "8000:8000"
+    volumes:
+      - uploads:/app/data/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+
 volumes:
   pgdata:
+  uploads:

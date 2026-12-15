@@ -53,3 +53,26 @@ CREATE INDEX IF NOT EXISTS ix_chunk_version ON chunk (version_id, section_number
 CREATE INDEX IF NOT EXISTS ix_chunk_tsv ON chunk USING GIN (tsv);
 CREATE INDEX IF NOT EXISTS ix_chunk_embedding_hnsw
     ON chunk USING hnsw (embedding vector_cosine_ops);
+
+-- Append-only audit trail: every answer (and every failed request) can be reviewed and
+-- traced back to the exact evidence, policy versions, model and prompts used.
+CREATE TABLE IF NOT EXISTS audit_event (
+    id                   BIGSERIAL PRIMARY KEY,
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    request_id           TEXT,
+    session_id           TEXT NOT NULL,
+    question             TEXT NOT NULL,
+    standalone_question  TEXT,
+    status               TEXT NOT NULL,
+    verification_status  TEXT NOT NULL,
+    verification_issues  JSONB NOT NULL DEFAULT '[]',
+    version_ids          TEXT[] NOT NULL DEFAULT '{}',
+    cited_chunk_ids      TEXT[] NOT NULL DEFAULT '{}',
+    answer               TEXT NOT NULL DEFAULT '',
+    llm_model            TEXT NOT NULL,
+    prompt_version       TEXT NOT NULL,
+    latency_ms           INT NOT NULL,
+    error                TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_audit_session ON audit_event (session_id, created_at);
+CREATE INDEX IF NOT EXISTS ix_audit_created ON audit_event (created_at);

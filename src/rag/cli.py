@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
@@ -154,6 +155,72 @@ def chat(session: Annotated[str | None, typer.Option(help="Resume a session")] =
                 typer.echo(f"\n{response.answer}")
     finally:
         services.close()
+
+
+@app.command("eval")
+def evaluate(
+    dataset: Annotated[Path, typer.Option(help="Gold question set")] = Path(
+        "data/eval/questions.json"
+    ),
+    out: Annotated[Path, typer.Option(help="Report directory")] = Path("reports"),
+    only: Annotated[
+        list[str] | None, typer.Option(help="Case ids or categories to run (repeatable)")
+    ] = None,
+    pause: Annotated[float, typer.Option(help="Seconds between cases (free-tier limits)")] = 4.0,
+    min_pass_rate: Annotated[
+        float, typer.Option(help="Exit with code 1 below this pass rate (CI gate)")
+    ] = 0.0,
+) -> None:
+    """Run the gold question set against the agent and write JSON + Markdown reports."""
+    from rag.evaluation.dataset import load_eval_set
+    from rag.evaluation.runner import run, write_reports
+    from rag.generation.prompts import PROMPT_VERSION
+
+    eval_set = load_eval_set(dataset)
+    services = build_services()
+    try:
+
+        def show(r: Any) -> None:
+            mark = "pass" if r.passed else "FAIL"
+            typer.echo(
+                f"{mark:4} {r.id:32} {r.status:20} {r.facts_found}/{r.facts_total} "
+                f"facts {r.latency_s:5.1f}s {r.error or ''}"
+            )
+
+        results, summary = run(
+            services.agent,
+            eval_set,
+            only=set(only) if only else None,
+            pause_s=pause,
+            on_result=show,
+        )
+        meta = {
+            "model": services.settings.llm_model,
+            "prompt_version": PROMPT_VERSION,
+            "dataset": str(dataset),
+            "cases": len(results),
+        }
+        json_path, md_path = write_reports(results, summary, out, meta)
+    finally:
+        services.close()
+    typer.echo(json.dumps(summary, indent=2))
+    typer.echo(f"reports: {md_path} {json_path}")
+    if summary["pass_rate"] < min_pass_rate:
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def serve(
+    host: Annotated[str, typer.Option(help="Bind address")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="Port")] = 8000,
+    reload: Annotated[bool, typer.Option(help="Auto-reload on code changes (dev)")] = False,
+) -> None:
+    """Run the REST API (OpenAPI docs at /docs)."""
+    import uvicorn
+
+    uvicorn.run(
+        "rag.api.app:create_app", factory=True, host=host, port=port, reload=reload, log_config=None
+    )
 
 
 if __name__ == "__main__":

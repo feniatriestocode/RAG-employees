@@ -148,7 +148,7 @@ class AgentNodes:
     def research(self, state: AgentState) -> Update:
         analysis = QueryAnalysis.model_validate(state["analysis"])
         system = prompts.RESEARCH_SYSTEM.format(
-            versions=_format_versions(state["versions"]),
+            versions=_format_versions(state["versions"], with_ids=True),
             evidence=format_evidence(list(state["evidence"].values())),
             shared_rules=prompts.shared_rules(),
         )
@@ -263,29 +263,40 @@ class AgentNodes:
         return {"draft": draft.model_dump(), "attempts": state.get("attempts", 0) + 1}
 
     def verify(self, state: AgentState) -> Update:
+        """Code checks, then the LLM judge. On the last attempt, unsupported *action* points
+        are dropped (never the decision), and what remains is checked again."""
         draft = DraftAnswer.model_validate(state["draft"])
         evidence = {e["alias"]: e for e in state["evidence"].values()}
         allowed = [v["version_id"] for v in state["versions"] if v["version_id"]]
+        last_attempt = state.get("attempts", 1) >= self._s.agent_max_answer_attempts
+        dropped: list[str] = []
+
         problems = check_draft(draft, evidence, allowed)
+        if problems and last_attempt and 0 not in problems:
+            dropped += _drop_actions(draft, problems)
+            problems = check_draft(draft, evidence, allowed)
+
         judged = False
         if not problems and self._s.agent_judge_enabled and draft.answer_type == "answer":
             judge_problems = self._judge(state, draft, evidence)
             judged = judge_problems is not None
             problems = judge_problems or {}
+            if problems and last_attempt and 0 not in problems:
+                dropped += _drop_actions(draft, problems)
+                problems = {}
 
-        last_attempt = state.get("attempts", 1) >= self._s.agent_max_answer_attempts
-        issues = [f"point {i}: {p}" for i, p in sorted(problems.items())]
-        if not problems:
-            status = VerificationStatus.PASSED
-            if not judged and draft.answer_type == "answer" and self._s.agent_judge_enabled:
-                status = VerificationStatus.CITATIONS_ONLY
-                issues = ["LLM fact check unavailable; citation and quote checks passed"]
-        elif last_attempt and 0 not in problems and len(problems) < len(points(draft)) - 1:
-            # Decision is supported; drop the unsupported supporting points.
-            draft.actions = [a for i, a in enumerate(draft.actions, start=1) if i not in problems]
-            status = VerificationStatus.PARTIAL
-        else:
+        if problems:
             status = VerificationStatus.FAILED
+            issues = [f"point {i}: {p}" for i, p in sorted(problems.items())]
+        elif dropped:
+            status = VerificationStatus.PARTIAL
+            issues = dropped
+        elif not judged and draft.answer_type == "answer" and self._s.agent_judge_enabled:
+            status = VerificationStatus.CITATIONS_ONLY
+            issues = ["LLM fact check unavailable; citation and quote checks passed"]
+        else:
+            status = VerificationStatus.PASSED
+            issues = []
         logger.info("verification %s %s", status.value, issues)
         return {
             "draft": draft.model_dump(),
@@ -307,6 +318,7 @@ class AgentNodes:
         analysis = QueryAnalysis.model_validate(state["analysis"])
         system = prompts.JUDGE_SYSTEM.format(
             question=analysis.standalone_question,
+            versions=_format_versions(state["versions"]),
             evidence=format_evidence([evidence[a] for a in cited]),
             statements=statements,
             shared_rules=prompts.shared_rules(),
@@ -544,14 +556,26 @@ def _dedupe(versions: list[VersionInScope]) -> list[VersionInScope]:
     return out
 
 
-def _format_versions(versions: list[VersionInScope]) -> str:
-    return (
-        "\n".join(
-            f"- {v['title'] or '(none)'} [{v['version_id']}] ({v['role']}): {v['note']}"
-            for v in versions
-        )
-        or "(none)"
-    )
+def _drop_actions(draft: DraftAnswer, problems: dict[int, str]) -> list[str]:
+    """Remove the action points (1-based in `problems`) that failed; return what was dropped."""
+    dropped = [
+        f"dropped unsupported point: {a.text} ({problems[i]})"
+        for i, a in enumerate(draft.actions, start=1)
+        if i in problems
+    ]
+    draft.actions = [a for i, a in enumerate(draft.actions, start=1) if i not in problems]
+    return dropped
+
+
+def _format_versions(versions: list[VersionInScope], *, with_ids: bool = False) -> str:
+    """Versions for a prompt. Ids only where tools need them: elsewhere the model
+    mistakes them for evidence ids and cites them."""
+
+    def line(v: VersionInScope) -> str:
+        vid = f" [{v['version_id']}]" if with_ids else ""
+        return f"- {v['title'] or '(none)'}{vid} ({v['role']}): {v['note']}"
+
+    return "\n".join(line(v) for v in versions) or "(none)"
 
 
 def _selected_evidence(state: AgentState) -> list[EvidenceItem]:

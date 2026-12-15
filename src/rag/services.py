@@ -23,6 +23,7 @@ from rag.generation.llm import LLM, GeminiLLM
 from rag.ingestion.pipeline import IngestionService
 from rag.retrieval.reranker import FastEmbedReranker, Reranker
 from rag.retrieval.retriever import HybridRetriever
+from rag.vectorstore.audit import AuditRepository
 from rag.vectorstore.db import create_pool, init_schema
 from rag.vectorstore.repository import PolicyRepository
 
@@ -78,7 +79,17 @@ class Services:
     @cached_property
     def agent(self) -> PolicyAgent:
         nodes = AgentNodes(self.llm, self.retriever, self.repository, self.settings)
-        return PolicyAgent(build_graph(nodes, self.settings, self.checkpointer))
+        graph = build_graph(nodes, self.settings, self.checkpointer)
+        return PolicyAgent(graph, audit=self.audit, llm_model=self.settings.llm_model)
+
+    @cached_property
+    def audit(self) -> AuditRepository:
+        return AuditRepository(self.pool)
+
+    def ping_database(self) -> None:
+        """Raise if the database is unreachable (used by the readiness probe)."""
+        with self.pool.connection() as conn:
+            conn.execute("SELECT 1")
 
     def close(self) -> None:
         for pool in self._extra_pools:

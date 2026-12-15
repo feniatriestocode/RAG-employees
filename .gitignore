@@ -25,3 +25,12 @@ htmlcov/
 # Data: source documents are provided separately, never committed
 data/raw/*
 !data/raw/.gitkeep
+
+# API uploads (indexed documents are stored here by POST /v1/documents)
+data/uploads/
+
+# Personal notes (not part of the project)
+gia-ti-mama.txt
+
+# Evaluation run reports (the summary of record is in docs/evaluation.md)
+reports/

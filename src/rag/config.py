@@ -70,6 +70,15 @@ class Settings(BaseSettings):
         default=3, ge=0, description="Selected chunks are expanded to their full sections."
     )
 
+    # --- API ---
+    api_key: SecretStr | None = Field(
+        default=None, description="If set, every /v1 request must send header X-API-Key."
+    )
+    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:8501"])
+    upload_dir: Path = Path("data/uploads")
+    max_upload_mb: int = Field(default=50, ge=1)
+    warm_up_models: bool = Field(default=True, description="Load models at API start-up.")
+
     # --- Session memory ---
     memory_backend: str = Field(default="postgres", pattern="^(postgres|memory)$")
     memory_prompt_turns: int = Field(default=6, ge=0, description="Turns shown to the LLM.")
