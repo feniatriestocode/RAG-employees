@@ -33,6 +33,23 @@ class LLMUnavailableError(RuntimeError):
     """No configured model could produce a response (outage, quota, bad key)."""
 
 
+class LLMQuotaExceededError(LLMUnavailableError):
+    """Every model failed because its *daily* quota is used up.
+
+    Kept apart from a temporary overload because retrying in a few seconds cannot help:
+    the free tier resets once a day (midnight Pacific time).
+    """
+
+
+def is_daily_quota_error(exc: BaseException | None) -> bool:
+    """True for a 429 RESOURCE_EXHAUSTED caused by a per-day limit (not per-minute)."""
+    if exc is None:
+        return False
+    text = str(exc)
+    rate_limited = "RESOURCE_EXHAUSTED" in text or "429" in text
+    return rate_limited and "PerDay" in text
+
+
 class LLM(Protocol):
     def structured(self, schema: type[T], messages: Sequence[BaseMessage]) -> T: ...
 
@@ -79,6 +96,7 @@ class GeminiLLM:
         self, runnables: list[Runnable[Any, Any]], messages: Sequence[BaseMessage], what: str
     ) -> Any:
         last_error: Exception | None = None
+        errors: list[Exception] = []
         candidates = list(zip(self._models, runnables, strict=True))
         now = time.monotonic()
         with self._lock:
@@ -92,9 +110,12 @@ class GeminiLLM:
                 last_error = ValueError("empty response")
             except Exception as exc:  # provider errors are not a stable hierarchy
                 last_error = exc
+                errors.append(exc)
             logger.warning("LLM %s failed for %s: %s", model, what, _short(last_error))
             with self._lock:
                 self._cooldown_until[model] = time.monotonic() + self._settings.llm_cooldown_s
+        if errors and all(is_daily_quota_error(e) for e in errors):
+            raise LLMQuotaExceededError(f"daily quota used up ({what}): {_short(last_error)}")
         raise LLMUnavailableError(f"all models failed ({what}): {_short(last_error)}")
 
 

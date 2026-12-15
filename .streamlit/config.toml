@@ -1,0 +1,24 @@
+# Streamlit settings for the UI (ui/app.py). Colors and fonts match the presentation deck.
+
+[theme]
+base = "dark"
+primaryColor = "#85CED1"
+backgroundColor = "#0A0A0F"
+secondaryBackgroundColor = "#17131F"
+textColor = "#F5F3FF"
+linkColor = "#85CED1"
+borderColor = "#2A2438"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+headingFont = "'JetBrains Mono':https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap"
+codeFont = "'JetBrains Mono':https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap"
+baseRadius = "medium"
+
+[server]
+enableStaticServing = true  # serves ui/static (the background image)
+maxUploadSize = 50          # MB, same as the API's MAX_UPLOAD_MB
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"

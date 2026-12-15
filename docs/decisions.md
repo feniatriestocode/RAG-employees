@@ -231,6 +231,37 @@ The first run passed 32 of 34, and I dug into both failures.
 
 ---
 
+## Task 3: Chat UI
+
+### D44. The UI only talks to the API, over HTTP
+- **Decision:** the Streamlit app in `ui/` never imports the backend. It calls the REST API through a small client ([client.py](../ui/policy_ui/client.py)) and ships as its own image ([Dockerfile.ui](../Dockerfile.ui)), with just Streamlit and httpx inside.
+- **Why:** that's the split in the architecture diagram. The UI can scale or be swapped (React in production) without touching the backend, and the API stays the one place that enforces the rules.
+- **Alternatives:** importing `PolicyAgent` straight into Streamlit. Quicker to write, but then the UI would carry the models, the database and the LLM key.
+
+### D45. Every failure has a "kind", and the kind decides what the user sees
+- **Decision:** the client turns every failure into an `ApiError` with a kind: unreachable, timeout, overloaded, quota, invalid, unauthorized, too large or server. [view.py](../ui/policy_ui/view.py) maps each kind to a message and decides if a "Try again" button makes sense. Retrying sends the same question again in the same session.
+- **Why:** "try again" is the right answer for an overloaded model or a network blip, and the wrong one for a bad file or a used-up quota. Unexpected errors only show the request id, so the details stay in the logs.
+
+### D46. A used-up daily quota is its own error (HTTP 429), not "overloaded" (503)
+- **Decision:** when every model fails with a *per-day* `RESOURCE_EXHAUSTED`, the LLM client raises `LLMQuotaExceededError`. The API answers 429 `llm_quota_exhausted` with `Retry-After` set to the next reset (midnight Pacific time, per [Google's docs](https://ai.google.dev/gemini-api/docs/rate-limits)), and the UI shows that time in the viewer's own time zone. Per-minute limits still count as "overloaded". The eval runner doesn't wait around on a quota error either.
+- **Why:** before, a used-up quota said "retry in 30 seconds", which can't work until the next day.
+
+### D47. An offline demo mode (`LLM_PROVIDER=demo`)
+- **Decision:** [demo.py](../src/rag/generation/demo.py) is a rule-based stand-in for the LLM. Everything else is real: picking the version, hybrid search, reranking, the citation checks, session memory and the audit log. Its "answers" are the best matching policy sentences, quoted word for word, so they pass the same verification. Putting `[demo:overloaded]` or `[demo:quota]` in a question fakes those errors.
+- **Why:** the free tier runs out, and the UI still needs building, testing and showing. The health check and the sidebar say "Demo mode" so nobody takes the extracts for real reasoning, and the audit log records the model as `demo`.
+
+### D48. Conversations survive a page reload
+- **Decision:** the session id lives in the URL (`?session=...`). After a reload the page fetches `GET /v1/sessions/{id}/history` and shows the conversation again. "New conversation" starts a fresh id. The greeting is shown by the UI only and is never sent to the agent's memory.
+
+### D49. The look comes from the presentation deck
+- **Decision:** the palette, JetBrains Mono for headings and the blurred teal and magenta background all come from the deck's build script, in `.streamlit/config.toml` and [theme.py](../ui/policy_ui/theme.py). Body text is Inter, because the deck's Calibri isn't free to use on the web. Version badges are pills like on the slides, and unusual outcomes (not covered, unverified, a fallback year) get their own banner.
+
+### D50. Uploads are indexed inside the request, for now
+- The documents page waits while the API parses, chunks and embeds the PDF. For the policy PDFs here that's a few seconds, so it's fine for the PoC. In production the API would only store the file and queue a job, and the page would poll the job's status, like the ingestion flow in the architecture diagram.
+
+### D51. Showing the agent's steps live is on the roadmap
+- For now there's a spinner while the answer is worked out (usually 10 to 20 seconds). Streaming the steps ("finding the 2020 version", "searching", "checking sources") would make the wait feel shorter, but it needs a streaming endpoint, so it waits for later.
+
 ## Verification
 
 **Steps 1 to 3**
@@ -259,3 +290,11 @@ The first run passed 32 of 34, and I dug into both failures.
 - 13 unit tests for the evaluation: scoring each check, only counting facts from what the agent itself says, asking the history in the same session, retrying outages, and validating the dataset I ship. 4 more agent and verification tests cover the fixes.
 - Five full runs against Gemini (see [evaluation.md](evaluation.md)): 32, 32, 32 and 33 out of 34, then 29 out of 30 scored once the daily quota ran out. Every single run got the policy version right, only cited the right version, and made no forbidden claims.
 - Totals: 88 unit and 3 integration tests pass, and `ruff` and `mypy --strict` are clean.
+
+**Task 3**
+
+- 31 UI tests: the client against a mocked API (every error kind, the API key, upload fields, readiness that never throws), the view logic (badges, banners, the quota reset time in Athens and in UTC), and the pages run headless with Streamlit's `AppTest` (greeting, a cited answer, keeping the session, retry after an overload, no retry on quota, restoring a conversation from the URL, "New conversation", the documents table). 5 more backend tests cover the quota error, the reset time and demo mode going through the real agent.
+- Live run in the browser against the API in demo mode: the example question, a follow-up that switched to 2024, the sources panel, and both simulated errors (the quota one said 10:00, Athens time). The UI image builds, runs as a non-root user and reports healthy.
+- Not tested in the browser: attaching a PDF (the browser tool couldn't attach files). The upload request is covered by the client tests and by the API's own upload tests.
+- Totals: 126 unit and 3 integration tests pass, and `ruff` and `mypy --strict` are clean.
+

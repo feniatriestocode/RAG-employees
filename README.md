@@ -9,8 +9,8 @@ The PoC runs on the ApexNova Commerce Group customer management guidelines
 (the 2020, 2021, 2022 and 2024 editions, as PDFs). The design is meant to
 scale to many more documents and much bigger files.
 
-> **Status:** Task 1 (architecture) and Task 2 (the agentic API, with its
-> evaluation) are done. The UI (Task 3) is next.
+> **Status:** all three tasks are done: the architecture (Task 1), the agentic API
+> with its evaluation (Task 2) and the chat UI with document upload (Task 3).
 
 ---
 
@@ -65,7 +65,7 @@ Here's the shape of answer I'm after:
 | LLM | Google Gemini on the free AI Studio tier: `gemini-3.5-flash-lite`, with backup models and a circuit breaker. You can switch it in `.env` |
 | Embeddings and reranking | Local ONNX models through fastembed: `BAAI/bge-base-en-v1.5` for embeddings and the `ms-marco-MiniLM-L-12-v2` cross-encoder (no API key, runs on CPU) |
 | Deployment | Cloud agnostic (Kubernetes plus managed services), Docker Compose locally |
-| UI | Streamlit |
+| UI | Streamlit (a separate client of the API), styled like the presentation deck |
 
 ## Repository layout
 
@@ -84,6 +84,11 @@ RAG-employees/
 │   ├── models.py      # domain dataclasses
 │   ├── services.py    # wires everything together
 │   └── cli.py         # the `rag` command
+├── ui/
+│   ├── app.py         # Streamlit entry point
+│   ├── views/         # chat page, documents page
+│   ├── policy_ui/     # API client, view logic, theme
+│   └── static/        # background image from the deck
 ├── data/
 │   ├── raw/           # source policy PDFs (not committed)
 │   └── eval/          # evaluation questions and expected answers
@@ -91,17 +96,16 @@ RAG-employees/
 ├── docs/
 │   ├── architecture.md, decisions.md, evaluation.md
 │   └── diagrams/      # Mermaid, draw.io, rendered PNG/SVG
-├── Dockerfile
+├── Dockerfile         # API image
+├── Dockerfile.ui      # UI image
 ├── docker-compose.yml
 ├── pyproject.toml
 └── .env.example
 ```
 
-The Streamlit UI (Task 3) will get its own `ui/` folder.
-
 ## Getting started
 
-Everything except the UI works today, from the command line or through the API.
+You can use it from the browser (the UI), from the command line or through the API.
 
 You'll need Docker with Compose, Python 3.11+ and [uv](https://docs.astral.sh/uv/). The agent also needs a free Gemini API key from [Google AI Studio](https://aistudio.google.com) (`GOOGLE_API_KEY` in `.env`).
 
@@ -110,7 +114,7 @@ cp .env.example .env
 ```
 
 ```bash
-uv venv -p 3.11 .venv && uv pip install -e ".[dev]"
+uv venv -p 3.11 .venv && uv pip install -e ".[dev,ui]"
 ```
 
 ```bash
@@ -164,6 +168,25 @@ A few things worth knowing:
 
 Unit tests don't need anything running. Integration tests need `docker compose up -d db` and the PDFs.
 
+### UI
+
+With the API running (see below), start the chat UI and open <http://localhost:8501>:
+
+```bash
+.venv/bin/streamlit run ui/app.py
+```
+
+- **Ask the policy:** a chat that greets you, shows each answer with a badge for the policy version it used, the decision in bold, the steps as bullets, and the sources (section, page and the exact quote) in a panel you can open. Unusual outcomes get a banner: not covered, couldn't verify, or "there's no 2023 edition, so I used 2022".
+- **When something fails** you get a friendly message instead of a stack trace. If the model is busy or the API can't be reached there's a "Try again" button. If the free daily quota is used up, it tells you the time it resets, in your own time zone.
+- **Policy documents:** the indexed versions and when each one was in effect, plus a form to upload a new PDF. Year, version and start date are read from the PDF, and you only fill them in to override.
+- Conversations survive a page reload (the session id is in the URL), and "New conversation" starts over.
+
+**No quota left? Use demo mode.** Start the API with `LLM_PROVIDER=demo` and everything runs without Gemini: real search, real citation checks, real memory, but the "answers" are just the best matching policy sentences. Add `[demo:overloaded]` or `[demo:quota]` to a question to see the error screens.
+
+```bash
+LLM_PROVIDER=demo .venv/bin/rag serve --port 8000
+```
+
 ### API
 
 Run it locally (the OpenAPI docs are at <http://localhost:8000/docs>):
@@ -172,11 +195,13 @@ Run it locally (the OpenAPI docs are at <http://localhost:8000/docs>):
 .venv/bin/rag serve --port 8000
 ```
 
-Or in Docker, next to the database (the image already has the embedding models inside):
+Or the whole stack in Docker (database, API and UI). The API image already has the embedding models inside:
 
 ```bash
-docker compose --profile api up -d --build
+docker compose --profile app up -d --build
 ```
+
+Then open <http://localhost:8501>.
 
 | Method | Path | What it does |
 |---|---|---|
@@ -247,7 +272,8 @@ Latest results ([docs/evaluation.md](docs/evaluation.md)): 33 of 34 on the last 
   - [x] Session memory (LangGraph's Postgres checkpointer, per `session_id`)
   - [x] FastAPI endpoints, audit log, Docker image
   - [x] Evaluation (34 gold cases, `rag eval`) and the test suite
-- [ ] **Task 3:** Chat UI with error and retry states, plus the document upload page
+- [x] **Task 3:** Chat UI with error and retry states, plus the document upload page
+- [ ] Show the agent's steps live while it works ("finding the 2020 version", "searching", "checking sources"), through a streaming endpoint
 - [ ] Session memory hardening: a cleanup job that deletes sessions older than N days (GDPR), summarising conversations longer than the 20-turn window, and tying sessions to the signed-in user
 
 ## Assumptions

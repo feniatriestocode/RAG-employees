@@ -19,6 +19,7 @@ from rag.agent.nodes import AgentNodes
 from rag.agent.service import PolicyAgent
 from rag.config import Settings, get_settings
 from rag.embeddings.encoder import Embedder, FastEmbedEmbedder
+from rag.generation.demo import DemoLLM
 from rag.generation.llm import LLM, GeminiLLM
 from rag.ingestion.pipeline import IngestionService
 from rag.retrieval.reranker import FastEmbedReranker, Reranker
@@ -67,7 +68,14 @@ class Services:
 
     @cached_property
     def llm(self) -> LLM:
+        if self.settings.llm_provider == "demo":
+            return DemoLLM()
         return GeminiLLM(self.settings)
+
+    @property
+    def llm_model_name(self) -> str:
+        """What the audit log records as the model."""
+        return "demo" if self.settings.llm_provider == "demo" else self.settings.llm_model
 
     @cached_property
     def checkpointer(self) -> BaseCheckpointSaver[Any]:
@@ -80,7 +88,7 @@ class Services:
     def agent(self) -> PolicyAgent:
         nodes = AgentNodes(self.llm, self.retriever, self.repository, self.settings)
         graph = build_graph(nodes, self.settings, self.checkpointer)
-        return PolicyAgent(graph, audit=self.audit, llm_model=self.settings.llm_model)
+        return PolicyAgent(graph, audit=self.audit, llm_model=self.llm_model_name)
 
     @cached_property
     def audit(self) -> AuditRepository:

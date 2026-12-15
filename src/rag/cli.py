@@ -10,7 +10,7 @@ from typing import Annotated, Any
 import typer
 
 from rag.config import get_settings
-from rag.generation.llm import LLMUnavailableError
+from rag.generation.llm import LLMQuotaExceededError, LLMUnavailableError
 from rag.ingestion.metadata import MetadataOverrides
 from rag.ingestion.pipeline import IngestStatus
 from rag.logging_config import configure_logging
@@ -120,6 +120,9 @@ def ask(
     try:
         try:
             response = services.agent.ask(question, session)
+        except LLMQuotaExceededError as exc:
+            typer.echo(f"The language model's daily quota is used up, try again tomorrow ({exc}).")
+            raise typer.Exit(code=2) from exc
         except LLMUnavailableError as exc:
             typer.echo(f"The language model is unavailable right now, try again shortly ({exc}).")
             raise typer.Exit(code=2) from exc

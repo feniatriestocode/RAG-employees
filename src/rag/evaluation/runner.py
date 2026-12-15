@@ -14,7 +14,7 @@ from typing import Any, Protocol
 from rag.agent.schemas import AgentResponse
 from rag.evaluation.dataset import EvalCase, EvalSet
 from rag.evaluation.scoring import CaseResult, failed, score, summarize
-from rag.generation.llm import LLMUnavailableError
+from rag.generation.llm import LLMQuotaExceededError, LLMUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +47,8 @@ def run_case(
             response = agent.ask(case.question, session)
             return score(case, response, expected_version_ids, time.perf_counter() - started)
         except LLMUnavailableError as exc:
-            if attempt == retries:
+            # A used-up daily quota will not recover in a few seconds, so don't wait for it.
+            if attempt == retries or isinstance(exc, LLMQuotaExceededError):
                 return failed(case, f"LLM unavailable: {exc}", time.perf_counter() - started)
             logger.warning("case %s: LLM unavailable, retrying in %.0fs", case.id, retry_wait_s)
             sleep(retry_wait_s)

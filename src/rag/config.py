@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     hnsw_ef_search: int = 100
 
     # --- LLM (Gemini via AI Studio) ---
+    llm_provider: str = Field(
+        default="gemini",
+        pattern="^(gemini|demo)$",
+        description="'demo' = offline rule-based stand-in (no key, no quota), for demos and UI.",
+    )
     google_api_key: SecretStr | None = None
     llm_model: str = "gemini-3.5-flash-lite"
     llm_fallback_models: list[str] = Field(

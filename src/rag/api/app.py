@@ -11,9 +11,10 @@ import secrets
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Protocol
+from zoneinfo import ZoneInfo
 
 from fastapi import (
     APIRouter,
@@ -44,7 +45,7 @@ from rag.api.schemas import (
     TurnOut,
 )
 from rag.config import Settings, get_settings
-from rag.generation.llm import LLMUnavailableError
+from rag.generation.llm import LLMQuotaExceededError, LLMUnavailableError
 from rag.ingestion.metadata import MetadataOverrides
 from rag.ingestion.pipeline import IngestionService, IngestStatus
 from rag.logging_config import configure_logging
@@ -54,6 +55,7 @@ logger = logging.getLogger(__name__)
 
 SESSION_PATH = r"^[A-Za-z0-9_-]{1,64}$"
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+_PACIFIC = ZoneInfo("America/Los_Angeles")
 
 
 class AppServices(Protocol):
@@ -229,8 +231,12 @@ def ready(services: Services) -> JSONResponse:
         checks["database"] = "ok"
     except Exception as exc:
         checks["database"] = f"error: {type(exc).__name__}"
-    checks["llm"] = "configured" if services.settings.google_api_key else "missing GOOGLE_API_KEY"
-    ok = checks["database"] == "ok" and checks["llm"] == "configured"
+    s = services.settings
+    if s.llm_provider == "demo":
+        checks["llm"] = "demo"
+    else:
+        checks["llm"] = "configured" if s.google_api_key else "missing GOOGLE_API_KEY"
+    ok = checks["database"] == "ok" and checks["llm"] in ("configured", "demo")
     body = HealthOut(status="ok" if ok else "unavailable", checks=checks)
     return JSONResponse(body.model_dump(), status_code=200 if ok else 503)
 
@@ -245,7 +251,30 @@ def _error(code: int, error: str, detail: str | None = None) -> JSONResponse:
     return JSONResponse(body.model_dump(), status_code=code, headers=headers)
 
 
+def next_quota_reset(now: datetime | None = None) -> datetime:
+    """When the Gemini free tier's daily quota resets: the next midnight, Pacific time."""
+    now = now or datetime.now(UTC)
+    local = now.astimezone(_PACIFIC)
+    midnight = datetime.combine(local.date() + timedelta(days=1), time.min, tzinfo=_PACIFIC)
+    return midnight.astimezone(UTC)
+
+
 def _install_error_handlers(app: FastAPI) -> None:
+    @app.exception_handler(LLMQuotaExceededError)
+    async def llm_quota(_: Request, exc: LLMQuotaExceededError) -> JSONResponse:
+        logger.warning("LLM daily quota used up: %s", exc)
+        reset = next_quota_reset()
+        response = _error(
+            429,
+            "llm_quota_exhausted",
+            "The language model's daily quota is used up. "
+            f"It resets at {reset.strftime('%Y-%m-%dT%H:%M:%SZ')}.",
+        )
+        response.headers["Retry-After"] = str(
+            max(1, int((reset - datetime.now(UTC)).total_seconds()))
+        )
+        return response
+
     @app.exception_handler(LLMUnavailableError)
     async def llm_unavailable(_: Request, exc: LLMUnavailableError) -> JSONResponse:
         logger.warning("LLM unavailable: %s", exc)

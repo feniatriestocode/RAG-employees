@@ -13,7 +13,7 @@ from pydantic import SecretStr
 
 from rag.api.app import create_app
 from rag.config import Settings
-from rag.generation.llm import LLMUnavailableError
+from rag.generation.llm import LLMQuotaExceededError, LLMUnavailableError
 from rag.generation.schemas import DraftAnswer, Judgement, QueryAnalysis
 from rag.ingestion.pipeline import IngestResult, IngestStatus
 from tests.unit.test_agent import (
@@ -150,6 +150,15 @@ def test_llm_outage_maps_to_503_with_retry_after(tmp_path):
     assert r.status_code == 503
     assert r.json()["error"] == "llm_unavailable"
     assert r.headers["Retry-After"] == "30"
+
+
+def test_used_up_daily_quota_maps_to_429_until_the_reset(tmp_path):
+    llm = ScriptedLLM().add(QueryAnalysis, LLMQuotaExceededError("PerDay quota"))
+    client, _ = client_for(llm, tmp_path)
+    r = client.post("/v1/chat", json={"message": QUESTION})
+    assert r.status_code == 429
+    assert r.json()["error"] == "llm_quota_exhausted"
+    assert 0 < int(r.headers["Retry-After"]) <= 25 * 3600
 
 
 def test_unexpected_errors_do_not_leak_details(tmp_path):

@@ -18,7 +18,7 @@ How long it takes on the free tier: usually 10 to 20 seconds per answer (median)
 
 ## How I handled the failures
 
-I read every failure before changing anything. Five of them were actually correct answers that just used different words than the grading pattern expected ("notify the security team" for *Alert*, "follow up", "verify the customer's satisfaction", "do not check the ID"), so I widened those patterns. The rest were real and got fixed in the agent, see [D43](decisions.md#d43-what-the-evaluation-found-and-what-I-fixed). The audit log is what let me figure out two of them, because it keeps the verification issues for every answer.
+I read every failure before changing anything. Five of them were actually correct answers that just used different words than the grading pattern expected ("notify the security team" for *Alert*, "follow up", "verify the customer's satisfaction", "do not check the ID"), so I widened those patterns. The rest were real and got fixed in the agent, see [D43](decisions.md#d43-what-the-evaluation-found-and-what-i-fixed). The audit log is what let me figure out two of them, because it keeps the verification issues for every answer.
 
 ## Limits
 

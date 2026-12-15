@@ -1,5 +1,6 @@
 # Local environment. Production runs the same images on Kubernetes with managed Postgres
-# (see docs/architecture.md). The UI service is added in Task 3.
+# (see docs/architecture.md). `docker compose --profile app up -d --build` starts the
+# whole stack; the database alone is enough for the CLI.
 name: rag-employees
 
 services:
@@ -22,7 +23,7 @@ services:
 
   api:
     build: .
-    profiles: ["api"]   # `docker compose --profile api up` (the DB alone is enough for the CLI)
+    profiles: ["app"]
     restart: unless-stopped
     env_file: .env
     environment:
@@ -34,6 +35,21 @@ services:
       - uploads:/app/data/uploads
     depends_on:
       db:
+        condition: service_healthy
+
+  ui:
+    build:
+      context: .
+      dockerfile: Dockerfile.ui
+    profiles: ["app"]
+    restart: unless-stopped
+    environment:
+      UI_API_URL: http://api:8000
+      UI_API_KEY: ${API_KEY:-}
+    ports:
+      - "8501:8501"
+    depends_on:
+      api:
         condition: service_healthy
 
 volumes:
