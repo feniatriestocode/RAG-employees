@@ -1,11 +1,11 @@
 # Architecture & design choices
 
-Status: **v0.1 draft** (Task 1). Diagrams: [`diagrams/`](diagrams/README.md). The decisions I made while building it: [`decisions.md`](decisions.md).
+Diagrams: [`diagrams/`](diagrams/README.md). The decisions I made while building it: [`decisions.md`](decisions.md).
 
 The assistant answers employees' questions about internal policies (for ApexNova
 Commerce Group that's refunds, theft handling, ID checks, talking to customers and
 data privacy), and it can answer for a specific policy year or version when asked.
-**Getting the facts right is the main goal.** So the design prefers answers that are
+**Getting the facts right is the main goal!!!** So the design prefers answers that are
 grounded, from the right version, cited and checked over answers that just sound good,
 and it would rather say "the policy doesn't say" than guess.
 
@@ -96,12 +96,12 @@ The answer format matches what the brief expects: the **decision** first ("decli
 
 | Logical component | Azure | AWS |
 |---|---|---|
-| Kubernetes | AKS (+ KEDA add-on) | EKS (+ KEDA) |
+| Kubernetes|
 | Postgres + pgvector | Azure Database for PostgreSQL Flexible Server | RDS / Aurora PostgreSQL |
 | Object storage | Blob Storage (versioning, immutability policy) | S3 (versioning, Object Lock) |
 | Queue | Service Bus | SQS |
 | Redis | Azure Cache for Redis | ElastiCache |
-| LLM / embeddings | Azure OpenAI, or Anthropic through a gateway | Bedrock |
+| LLM / embeddings | Azure OpenAI, or Anthropic??? through a gateway | Bedrock |
 | IdP | Entra ID | Cognito / corporate IdP |
 | Secrets | Key Vault | Secrets Manager |
 | Edge | Front Door + WAF | CloudFront + WAF |
