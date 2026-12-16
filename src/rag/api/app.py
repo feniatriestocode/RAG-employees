@@ -38,6 +38,7 @@ from rag.api.schemas import (
     ChatRequest,
     ChatResponse,
     DocumentIngestOut,
+    DocumentWithdrawOut,
     ErrorBody,
     HealthOut,
     PolicyVersionOut,
@@ -146,7 +147,7 @@ def list_policies(services: Services) -> list[PolicyVersionOut]:
     status_code=status.HTTP_201_CREATED,
     responses={
         **ERRORS,
-        200: {"model": DocumentIngestOut, "description": "Already indexed"},
+        200: {"model": DocumentIngestOut, "description": "Already indexed, or restored"},
         413: {"model": ErrorBody},
     },
     tags=["documents"],
@@ -188,9 +189,28 @@ def upload_document(
     code = {
         IngestStatus.INDEXED: status.HTTP_201_CREATED,
         IngestStatus.SKIPPED_DUPLICATE: status.HTTP_200_OK,
+        IngestStatus.RESTORED: status.HTTP_200_OK,
         IngestStatus.FAILED: status.HTTP_422_UNPROCESSABLE_CONTENT,
     }[result.status]
     return JSONResponse(body.model_dump(mode="json"), status_code=code)
+
+
+@v1.delete(
+    "/documents/{version_id}",
+    response_model=DocumentWithdrawOut,
+    responses={**ERRORS, 404: {"model": ErrorBody}},
+    tags=["documents"],
+)
+def withdraw_document(version_id: str, services: Services) -> DocumentWithdrawOut:
+    """Withdraw a policy version: the assistant stops answering from it right away.
+
+    Nothing is erased, so earlier answers in the audit log stay traceable. Uploading the
+    same file again restores it. To erase a version for good, use `rag withdraw --purge`.
+    """
+    version = services.ingestion.withdraw(version_id)
+    if version is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"no indexed version {version_id!r}")
+    return DocumentWithdrawOut(version_id=version.version_id, title=version.title)
 
 
 def _save_upload(file: UploadFile, directory: Path, max_mb: int) -> Path:

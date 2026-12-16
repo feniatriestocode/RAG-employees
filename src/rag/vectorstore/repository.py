@@ -121,7 +121,8 @@ class PolicyRepository:
                     effective_from = EXCLUDED.effective_from, status = 'pending',
                     source_uri = EXCLUDED.source_uri, sha256 = EXCLUDED.sha256,
                     page_count = EXCLUDED.page_count, parser_version = EXCLUDED.parser_version,
-                    embedding_model = EXCLUDED.embedding_model, error = NULL, ingested_at = now()
+                    embedding_model = EXCLUDED.embedding_model, error = NULL, ingested_at = now(),
+                    withdrawn_at = NULL
                 """,
                 (
                     meta.version_id,
@@ -165,6 +166,46 @@ class PolicyRepository:
                 (meta.version_id,),
             )
             _recompute_validity(conn, meta.family_id)
+
+    def withdraw_version(self, version_id: str) -> DocumentVersion | None:
+        """Take an indexed version out of service, in one transaction.
+
+        Its chunks stay (old answers in the audit log still point at them) but it is never
+        retrieved again, and the family's validity windows close the gap it leaves.
+        Returns None if there is no indexed version with that id.
+        """
+        return self._set_status(version_id, VersionStatus.INDEXED, VersionStatus.WITHDRAWN)
+
+    def reinstate_version(self, version_id: str) -> DocumentVersion | None:
+        """Put a withdrawn version back in service (its chunks were kept)."""
+        return self._set_status(version_id, VersionStatus.WITHDRAWN, VersionStatus.INDEXED)
+
+    def _set_status(
+        self, version_id: str, current: VersionStatus, new: VersionStatus
+    ) -> DocumentVersion | None:
+        with self._pool.connection() as conn, conn.transaction():
+            row = conn.execute(
+                "UPDATE document_version SET status = %s, withdrawn_at = "
+                "CASE WHEN %s::text = 'withdrawn' THEN now() END "
+                "WHERE version_id = %s AND status = %s RETURNING family_id",
+                (new.value, new.value, version_id, current.value),
+            ).fetchone()
+            if row is None:
+                return None
+            _recompute_validity(conn, row[0])
+        logger.info("version %s: %s -> %s", version_id, current.value, new.value)
+        return self.get_version(version_id)
+
+    def purge_version(self, version_id: str) -> DocumentVersion | None:
+        """Delete a version and its chunks and embeddings for good. Returns what was deleted."""
+        version = self.get_version(version_id)
+        if version is None:
+            return None
+        with self._pool.connection() as conn, conn.transaction():
+            conn.execute("DELETE FROM document_version WHERE version_id = %s", (version_id,))
+            _recompute_validity(conn, version.family_id)
+        logger.warning("version %s purged", version_id)
+        return version
 
     # ------------------------------------------------------------------ chunks
 

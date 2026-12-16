@@ -154,3 +154,5 @@ def test_documents_page_lists_versions(fake: FakeClient) -> None:
     at = AppTest.from_file(str(UI / "views" / "documents.py"), default_timeout=10).run()
     assert not at.exception
     assert len(at.dataframe) == 1
+    assert at.expander[0].label == "Uploaded the wrong file?"
+    assert at.selectbox[0].options == ["Guidelines - 2024"]

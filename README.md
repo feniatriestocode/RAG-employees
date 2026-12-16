@@ -150,6 +150,7 @@ The second one is a follow-up. The agent remembers the situation from the sessio
 A few things worth knowing:
 - `ingest` is safe to rerun. Files it has already seen are skipped by their SHA-256.
 - The first run downloads the local models (about 0.3 GB) into `~/.cache/rag-employees/models`.
+- `rag withdraw <version_id>` takes a version out of service (`rag versions --all` shows withdrawn ones too). Add `--purge` to erase it, its passages and its uploaded file for good.
 - `search` doesn't use the LLM at all. It shows how a year turns into a policy version (2023 has no edition, so the 2022 version applies) and the ranked evidence with citations.
 
 ### Tests and code quality
@@ -178,7 +179,7 @@ With the API running (see below), start the chat UI and open <http://localhost:8
 
 - **Ask the policy:** a chat that greets you, shows each answer with a badge for the policy version it used, the decision in bold, the steps as bullets, and the sources (section, page and the exact quote) in a panel you can open. Unusual outcomes get a banner: not covered, couldn't verify, or "there's no 2023 edition, so I used 2022".
 - **When something fails** you get a friendly message instead of a stack trace. If the model is busy or the API can't be reached there's a "Try again" button. If the free daily quota is used up, it tells you the time it resets, in your own time zone.
-- **Policy documents:** the indexed versions and when each one was in effect, plus a form to upload a new PDF. Year, version and start date are read from the PDF, and you only fill them in to override.
+- **Policy documents:** the indexed versions and when each one was in effect, plus a form to upload a new PDF. Year, version and start date are read from the PDF, and you only fill them in to override. Uploaded the wrong file? "Withdraw" takes a version out of service right away (it asks first), and uploading the same file again brings it back.
 - Conversations survive a page reload (the session id is in the URL), and "New conversation" starts over.
 
 **No quota left? Use demo mode.** Start the API with `LLM_PROVIDER=demo` and everything runs without Gemini: real search, real citation checks, real memory, but the "answers" are just the best matching policy sentences. Add `[demo:overloaded]` or `[demo:quota]` to a question to see the error screens.
@@ -209,6 +210,7 @@ Then open <http://localhost:8501>.
 | `GET` | `/v1/sessions/{id}/history` | The conversation of a session |
 | `GET` | `/v1/policies` | The indexed policy versions and when each was in effect |
 | `POST` | `/v1/documents` | Upload a policy PDF (with an optional `year`, `version_label` or `effective_from`). It's indexed right away |
+| `DELETE` | `/v1/documents/{version_id}` | Withdraw a version: the assistant stops answering from it, nothing is erased |
 | `GET` | `/health`, `/ready` | Is it up, and is it ready (database reachable, LLM key set) |
 
 ```bash

@@ -25,6 +25,12 @@ class FakeRepo:
     def save_indexed_version(self, meta, **kwargs):
         self.saved = (meta, kwargs)
 
+    def reinstate_version(self, version_id):
+        self.reinstated = version_id
+
+    def purge_version(self, version_id):
+        return self.existing
+
 
 class FakeEmbedder:
     model_name, dimension = "fake", 4
@@ -70,3 +76,38 @@ def test_directory_only_picks_pdfs(make_pdf, tmp_path: Path):
     (tmp_path / "readme.txt").write_text("ignore me")
     results = _service(FakeRepo()).ingest_directory(tmp_path)
     assert [Path(r.source).name for r in results] == ["g2020.pdf"]
+
+
+def test_same_file_as_a_withdrawn_version_restores_it(make_pdf):
+    from dataclasses import replace
+    from datetime import date
+
+    from rag.models import VersionStatus
+
+    withdrawn = replace(version("2020", date(2020, 1, 1), None), status=VersionStatus.WITHDRAWN)
+    repo = FakeRepo(existing=withdrawn)
+    result = _service(repo).ingest_file(make_pdf("g2020.pdf", SPEC))
+    assert result.status is IngestStatus.RESTORED
+    assert repo.reinstated == withdrawn.version_id
+    assert repo.saved is None  # nothing re-parsed or re-embedded
+
+
+def test_purge_deletes_only_our_own_uploads(tmp_path: Path):
+    from dataclasses import replace
+    from datetime import date
+
+    uploads, elsewhere = tmp_path / "uploads", tmp_path / "raw"
+    uploads.mkdir()
+    elsewhere.mkdir()
+    service = IngestionService(
+        FakeRepo(), FakeEmbedder(), Settings(_env_file=None, upload_dir=uploads)
+    )  # type: ignore[arg-type]
+    for folder, deleted in ((uploads, True), (elsewhere, False)):
+        pdf = folder / "p.pdf"
+        pdf.write_bytes(b"%PDF-1.7")
+        service._repo = FakeRepo(
+            existing=replace(version("2020", date(2020, 1, 1), None), source_uri=str(pdf))
+        )
+        _, removed = service.purge("customer-management-guidelines-2020")
+        assert removed is deleted
+        assert pdf.exists() is not deleted

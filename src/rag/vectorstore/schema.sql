@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS document_version (
     year             INT  NOT NULL,
     effective_from   DATE NOT NULL,
     effective_to     DATE,
-    status           TEXT NOT NULL CHECK (status IN ('pending', 'indexed', 'failed')),
+    status           TEXT NOT NULL,
     source_uri       TEXT NOT NULL,
     sha256           TEXT NOT NULL UNIQUE,
     page_count       INT  NOT NULL,
@@ -33,6 +33,17 @@ CREATE TABLE IF NOT EXISTS document_version (
 );
 CREATE INDEX IF NOT EXISTS ix_version_family_effective
     ON document_version (family_id, effective_from);
+
+-- Withdrawing a version (added in Task 3). Written so it also upgrades an existing database.
+ALTER TABLE document_version ADD COLUMN IF NOT EXISTS withdrawn_at TIMESTAMPTZ;
+ALTER TABLE document_version DROP CONSTRAINT IF EXISTS document_version_status_check;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'document_version_status') THEN
+        ALTER TABLE document_version ADD CONSTRAINT document_version_status
+            CHECK (status IN ('pending', 'indexed', 'failed', 'withdrawn'));
+    END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS chunk (
     chunk_id        TEXT PRIMARY KEY,

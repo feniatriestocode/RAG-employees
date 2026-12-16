@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from rag.models import DocumentMetadata, ParsedDocument
+from rag.models import DocumentMetadata, ParsedDocument, slugify
 
 _TRIM = " -:,\u2013\u2014"  # hyphen, en dash, em dash
 _YEAR = re.compile(r"(?<!\d)(19[5-9]\d|20\d\d)(?!\d)")
@@ -54,15 +54,26 @@ def extract_metadata(
 
     family_name = ov.family_name or found_name or _family_from_filename(source)
     organization = ov.organization or _organization(parsed.title_lines, found_name)
+    # Assumption (documented): a yearly edition takes effect on 1 January of its year.
+    effective_from = ov.effective_from or date(year, 1, 1)
+    if effective_from.year not in (year - 1, year):
+        # An edition can take effect late in the year before (e.g. 1 Dec 2023 for 2024),
+        # but a 2010 edition taking effect in 2026 is a typo or not a policy edition.
+        raise MetadataError(
+            f"{source.name}: the {year} edition can't take effect on "
+            f"{effective_from.isoformat()}; check the year and the start date"
+        )
 
-    return DocumentMetadata(
+    meta = DocumentMetadata(
         organization=organization,
         family_name=family_name,
         year=year,
         version_label=ov.version_label or str(year),
-        # Assumption (documented): a yearly edition takes effect on 1 January of its year.
-        effective_from=ov.effective_from or date(year, 1, 1),
+        effective_from=effective_from,
     )
+    if not meta.family_id or not slugify(meta.version_label):
+        raise MetadataError(f"{source.name}: cannot make a document id from {family_name!r}")
+    return meta
 
 
 def _from_title(title_lines: tuple[str, ...]) -> tuple[str | None, int | None]:

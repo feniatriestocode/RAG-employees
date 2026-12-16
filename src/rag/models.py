@@ -14,6 +14,7 @@ class VersionStatus(StrEnum):
     PENDING = "pending"
     INDEXED = "indexed"
     FAILED = "failed"
+    WITHDRAWN = "withdrawn"  # taken out of service: never retrieved, kept for the audit trail
 
 
 # ---------- Parsing ----------
@@ -142,11 +143,15 @@ class RetrievedChunk:
 
 
 def slugify(value: str) -> str:
-    """Lower-case, ASCII, hyphen-separated identifier."""
+    """Lower-case, hyphen-separated identifier.
+
+    Letters and digits of any script are kept, so a Greek title gives a Greek id instead
+    of an empty one (which would make unrelated documents collide).
+    """
     out: list[str] = []
     prev_dash = False
     for ch in value.lower():
-        if ch.isascii() and ch.isalnum():
+        if ch.isalnum():
             out.append(ch)
             prev_dash = False
         elif not prev_dash:

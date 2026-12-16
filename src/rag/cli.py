@@ -72,13 +72,48 @@ def ingest(
 
 
 @app.command()
-def versions() -> None:
+def versions(
+    show_all: Annotated[bool, typer.Option("--all", help="Also list withdrawn versions")] = False,
+) -> None:
     """List indexed policy versions and their validity windows."""
     services = build_services()
     try:
-        for v in services.repository.list_versions():
+        for v in services.repository.list_versions(indexed_only=not show_all):
             until = v.effective_to.isoformat() if v.effective_to else "now"
-            typer.echo(f"{v.version_id:<45} {v.effective_from} -> {until:<10} {v.title}")
+            flag = "" if v.status.value == "indexed" else f"  [{v.status.value}]"
+            typer.echo(f"{v.version_id:<45} {v.effective_from} -> {until:<10} {v.title}{flag}")
+    finally:
+        services.close()
+
+
+@app.command()
+def withdraw(
+    version_id: Annotated[str, typer.Argument(help="Version id, as `rag versions` shows it")],
+    purge: Annotated[
+        bool,
+        typer.Option(help="Erase the version, its passages and its uploaded file for good"),
+    ] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Don't ask for confirmation")] = False,
+) -> None:
+    """Stop answering from a policy version (upload the same file again to restore it)."""
+    services = build_services()
+    try:
+        if not purge:
+            version = services.ingestion.withdraw(version_id)
+            if version is None:
+                typer.echo(f"No indexed version {version_id!r} (see `rag versions --all`).")
+                raise typer.Exit(code=1)
+            typer.echo(f"Withdrawn: {version.title}. Upload the same file again to restore it.")
+            return
+        existing = services.repository.get_version(version_id)
+        if existing is None:
+            typer.echo(f"No version {version_id!r} (see `rag versions --all`).")
+            raise typer.Exit(code=1)
+        if not yes:
+            typer.confirm(f"Erase {existing.title} for good? This cannot be undone", abort=True)
+        _, file_removed = services.ingestion.purge(version_id)
+        note = " and its uploaded file" if file_removed else ""
+        typer.echo(f"Purged: {existing.title}{note}.")
     finally:
         services.close()
 

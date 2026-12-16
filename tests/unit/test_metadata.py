@@ -52,3 +52,18 @@ def test_overrides_win():
 def test_missing_year_is_an_error():
     with pytest.raises(MetadataError):
         extract_metadata(_doc("Guidelines"), Path("guidelines.pdf"))
+
+
+def test_non_latin_titles_get_a_real_id():
+    from rag.models import slugify
+
+    assert slugify("Πολιτική Επιστροφών") == "πολιτική-επιστροφών"
+    assert slugify("Customer Management Guidelines") == "customer-management-guidelines"
+
+
+def test_start_date_far_from_the_edition_year_is_rejected():
+    parsed = _doc("Customer Management Guidelines - 2010")
+    with pytest.raises(MetadataError, match="can't take effect"):
+        extract_metadata(parsed, Path("x.pdf"), MetadataOverrides(effective_from=date(2026, 12, 7)))
+    late_2009 = MetadataOverrides(effective_from=date(2009, 12, 1))
+    assert extract_metadata(parsed, Path("x.pdf"), late_2009).effective_from == date(2009, 12, 1)

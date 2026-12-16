@@ -121,3 +121,14 @@ def test_greeting_names_the_owner_and_company() -> None:
         "Hello! I'm Fenia's assistant for employee questions. "
         "Feel free to ask anything about ApexNova Commerce Group's policy!"
     )
+
+
+def test_withdraw_calls_delete_on_the_version() -> None:
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["call"] = f"{request.method} {request.url.raw_path.decode()}"
+        return httpx.Response(200, json={"version_id": "v 1", "status": "withdrawn"})
+
+    client_for(httpx.MockTransport(handler)).withdraw("v 1")
+    assert seen["call"] == "DELETE /v1/documents/v%201"

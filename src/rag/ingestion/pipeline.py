@@ -18,7 +18,7 @@ from rag.embeddings.encoder import Embedder
 from rag.ingestion.chunking import chunk_section, embedding_text
 from rag.ingestion.loaders import PARSER_VERSION, PdfParseError, parse_pdf
 from rag.ingestion.metadata import MetadataError, MetadataOverrides, extract_metadata
-from rag.models import Chunk
+from rag.models import Chunk, DocumentVersion, VersionStatus
 from rag.vectorstore.repository import PolicyRepository
 
 logger = logging.getLogger(__name__)
@@ -30,6 +30,7 @@ _PDF_MAGIC = b"%PDF-"
 class IngestStatus(StrEnum):
     INDEXED = "indexed"
     SKIPPED_DUPLICATE = "skipped_duplicate"
+    RESTORED = "restored"  # the same file had been withdrawn: it is back in service
     FAILED = "failed"
 
 
@@ -66,6 +67,27 @@ class IngestionService:
                 seconds=time.perf_counter() - started,
             )
 
+    def withdraw(self, version_id: str) -> DocumentVersion | None:
+        """Stop answering from a version (reversible: upload the same file to restore it)."""
+        return self._repo.withdraw_version(version_id)
+
+    def purge(self, version_id: str) -> tuple[DocumentVersion | None, bool]:
+        """Delete a version, its chunks and embeddings for good.
+
+        The stored PDF is deleted too, but only if it is one of our uploads (inside
+        UPLOAD_DIR): source files elsewhere belong to someone else. Returns the deleted
+        version (None if unknown) and whether a file was removed.
+        """
+        version = self._repo.purge_version(version_id)
+        if version is None:
+            return None, False
+        source = Path(version.source_uri).resolve()
+        uploads = self._settings.upload_dir.resolve()
+        if source.is_relative_to(uploads) and source.is_file():
+            source.unlink()
+            return version, True
+        return version, False
+
     def ingest_directory(self, directory: Path) -> list[IngestResult]:
         files = sorted(p for p in directory.rglob("*") if p.suffix.lower() == ".pdf")
         if not files:
@@ -78,6 +100,15 @@ class IngestionService:
         sha256 = _validate_and_hash(path)
 
         existing = self._repo.find_version_by_sha256(sha256)
+        if existing is not None and existing.status is VersionStatus.WITHDRAWN:
+            self._repo.reinstate_version(existing.version_id)
+            logger.info("restored %s: identical to withdrawn %s", path.name, existing.version_id)
+            return IngestResult(
+                str(path),
+                IngestStatus.RESTORED,
+                version_id=existing.version_id,
+                seconds=time.perf_counter() - started,
+            )
         if existing is not None:
             logger.info(
                 "skip %s: identical file already indexed as %s", path.name, existing.version_id

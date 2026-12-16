@@ -259,7 +259,17 @@ The first run passed 32 of 34, and I dug into both failures.
 ### D50. Uploads are indexed inside the request, for now
 - The documents page waits while the API parses, chunks and embeds the PDF. For the policy PDFs here that's a few seconds, so it's fine for the PoC. In production the API would only store the file and queue a job, and the page would poll the job's status, like the ingestion flow in the architecture diagram.
 
-### D51. Showing the agent's steps live is on the roadmap
+### D51. A wrong document is withdrawn, not deleted
+- **Decision:** `DELETE /v1/documents/{id}` (and the "Withdraw" button, and `rag withdraw`) marks the version `withdrawn` in one transaction and recalculates the dates of the others, so withdrawing 2024 makes 2022 current again. Withdrawn versions are never searched. Their passages stay in the database, and uploading the same file again restores the version without parsing or embedding it again.
+- **Why:** the audit log points at version and passage ids. Deleting them would leave old answers impossible to explain, which is the opposite of what an auditable system should do.
+- **Erasing for real:** `rag withdraw --purge` deletes the version, its passages and embeddings, and the uploaded PDF if it's one of ours (files elsewhere aren't the API's to delete). It asks for confirmation and is CLI only, so nobody does it by accident from the browser.
+- **Database upgrade:** the schema adds the `withdrawn` status and a `withdrawn_at` column in a way that also upgrades an existing database at start-up.
+
+### D52. Uploads that can't be a real policy edition are rejected
+- A test upload exposed this. A Greek title made an empty document id, because ids only kept ASCII letters, and a 2010 "edition" was accepted with a start date in 2026.
+- **Fixes:** ids keep letters from any script (`πολιτική-επιστροφών`), an empty id is rejected, and a start date has to fall in the edition's year or late in the year before (1 December 2023 for a 2024 edition is fine, 2026 for a 2010 edition isn't).
+
+### D53. Showing the agent's steps live is on the roadmap
 - For now there's a spinner while the answer is worked out (usually 10 to 20 seconds). Streaming the steps ("finding the 2020 version", "searching", "checking sources") would make the wait feel shorter, but it needs a streaming endpoint, so it waits for later.
 
 ## Verification
@@ -297,4 +307,10 @@ The first run passed 32 of 34, and I dug into both failures.
 - Live run in the browser against the API in demo mode: the example question, a follow-up that switched to 2024, the sources panel, and both simulated errors (the quota one said 10:00, Athens time). The UI image builds, runs as a non-root user and reports healthy.
 - Not tested in the browser: attaching a PDF (the browser tool couldn't attach files). The upload request is covered by the client tests and by the API's own upload tests.
 - Totals: 126 unit and 3 integration tests pass, and `ruff` and `mypy --strict` are clean.
+
+**Withdrawing documents**
+
+- 7 more unit tests (restoring by uploading the same file, purge only deleting our own uploads, the DELETE endpoint and its API key, the client call, Greek ids, start dates far from the edition year) and 1 integration test on the real database: withdraw 2024, check that 2022 becomes current and the passages are kept, upload the same PDF to restore it, and leave the database as it was.
+- Checked in the browser: the "Withdraw" confirmation dialog.
+- Totals: 133 unit and 4 integration tests pass, and `ruff` and `mypy --strict` are clean.
 

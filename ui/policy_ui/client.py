@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -54,6 +55,7 @@ _BY_CODE = {
 }
 _BY_STATUS = {
     401: ErrorKind.UNAUTHORIZED,
+    404: ErrorKind.INVALID,
     403: ErrorKind.UNAUTHORIZED,
     413: ErrorKind.TOO_LARGE,
     415: ErrorKind.INVALID,
@@ -135,6 +137,9 @@ class PolicyApiClient:
                 timeout=self._settings.upload_timeout_s,
             )
         )
+
+    def withdraw(self, version_id: str) -> dict[str, Any]:
+        return dict(self._request("DELETE", f"/v1/documents/{quote(version_id, safe='')}"))
 
     def ready(self) -> dict[str, Any]:
         """Readiness checks. Never raises: a down API is reported as a check."""

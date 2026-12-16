@@ -54,10 +54,16 @@ class PolicyVersionOut(BaseModel):
 
 class DocumentIngestOut(BaseModel):
     filename: str
-    status: Literal["indexed", "skipped_duplicate", "failed"]
+    status: Literal["indexed", "skipped_duplicate", "restored", "failed"]
     version_id: str | None = None
     chunks: int = 0
     error: str | None = None
+
+
+class DocumentWithdrawOut(BaseModel):
+    version_id: str
+    title: str
+    status: Literal["withdrawn"] = "withdrawn"
 
 
 class ErrorBody(BaseModel):

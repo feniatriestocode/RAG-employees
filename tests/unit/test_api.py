@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from rag.config import Settings
 from rag.generation.llm import LLMQuotaExceededError, LLMUnavailableError
 from rag.generation.schemas import DraftAnswer, Judgement, QueryAnalysis
 from rag.ingestion.pipeline import IngestResult, IngestStatus
+from tests.conftest import version
 from tests.unit.test_agent import (
     ALL_SUPPORTED,
     GOOD,
@@ -39,6 +41,11 @@ class FakeIngestion:
         error = f"{path.name} is not a PDF file" if self.status is IngestStatus.FAILED else None
         version = None if error else "uploaded-2025"
         return IngestResult(str(path), self.status, version, 0 if error else 12, error=error)
+
+    def withdraw(self, version_id: str) -> Any:
+        if version_id != "customer-management-guidelines-2024":
+            return None
+        return version("2024", date(2024, 1, 1), None)
 
 
 @dataclass
@@ -239,3 +246,22 @@ def test_openapi_schema_documents_the_endpoints(tmp_path):
     client, _ = client_for(ScriptedLLM(), tmp_path)
     paths = client.get("/openapi.json").json()["paths"]
     assert {"/v1/chat", "/v1/policies", "/v1/documents", "/health", "/ready"} <= set(paths)
+
+
+def test_withdraw_document(tmp_path):
+    client, _ = client_for(ScriptedLLM(), tmp_path)
+    r = client.delete("/v1/documents/customer-management-guidelines-2024")
+    assert r.status_code == 200
+    assert r.json() == {
+        "version_id": "customer-management-guidelines-2024",
+        "title": "customer-management-guidelines - 2024",
+        "status": "withdrawn",
+    }
+    missing = client.delete("/v1/documents/nope")
+    assert missing.status_code == 404
+    assert missing.json()["error"] == "http_error"
+
+
+def test_withdraw_needs_the_api_key(tmp_path):
+    client, _ = client_for(ScriptedLLM(), tmp_path, api_key=SecretStr("k"))
+    assert client.delete("/v1/documents/customer-management-guidelines-2024").status_code == 401

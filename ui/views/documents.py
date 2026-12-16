@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import streamlit as st
 
 from policy_ui import theme, view
@@ -23,6 +25,32 @@ def show_error(error: ApiError) -> None:
 
 
 # ---------------------------------------------------------------- indexed versions
+
+
+@st.dialog("Withdraw this version?")
+def confirm_withdraw(version: dict[str, Any]) -> None:
+    st.markdown(
+        f"**{version['title']}**  \n"
+        "The assistant stops answering from it right away, and the dates of the other "
+        "versions adjust. Nothing is erased: past answers stay traceable, and uploading "
+        "the same file again brings it back."
+    )
+    cancel, go = st.columns(2)
+    if cancel.button("Cancel", use_container_width=True):
+        st.rerun()
+    if go.button("Withdraw", type="primary", icon=":material/block:", use_container_width=True):
+        try:
+            get_client().withdraw(version["version_id"])
+        except ApiError as exc:
+            show_error(exc)
+            return
+        policy_versions.clear()
+        st.session_state.flash = f"Withdrawn: {version['title']}."
+        st.rerun()
+
+
+if flash := st.session_state.pop("flash", None):
+    st.success(flash, icon=":material/check:")
 
 st.html('<p class="pa-section">Indexed versions</p>')
 try:
@@ -50,6 +78,11 @@ else:
             hide_index=True,
             use_container_width=True,
         )
+        with st.expander("Uploaded the wrong file?", icon=":material/block:"):
+            by_title = {v["title"]: v for v in versions}
+            title = st.selectbox("Version to withdraw", list(by_title), index=None)
+            if st.button("Withdraw...", disabled=title is None) and title:
+                confirm_withdraw(by_title[title])
 
 # ---------------------------------------------------------------- upload
 
@@ -87,6 +120,10 @@ if submitted:
                     st.success(
                         f"**{result['filename']}** is indexed ({result['chunks']} passages). "
                         "The assistant can answer from it now."
+                    )
+                elif result["status"] == "restored":
+                    st.success(
+                        f"**{result['filename']}** had been withdrawn. It's back in service now."
                     )
                 else:
                     st.info(f"**{result['filename']}** was already indexed, nothing changed.")
